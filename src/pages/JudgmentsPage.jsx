@@ -1,799 +1,734 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useTransition } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
-  ChevronDown,
   ChevronRight,
   ArrowRight,
-  ExternalLink,
   BookOpen,
   Scale,
   Copy,
   Check,
-  HelpCircle,
   FileText,
   Sparkles,
-  ChevronUp,
+  RefreshCw,
+  X,
+  Layers,
+  ShieldCheck,
+  Building,
+  Calendar,
+  ExternalLink,
+  Info,
 } from 'lucide-react';
+import {
+  getJudgmentTopics,
+  getTopicDetail,
+  searchJudgments,
+  getPublicAuthorityDrawer,
+} from '../services/judgmentApi';
 import '../styles/JudgmentsPage.css';
 
-// ─── DATA FOR REGULAR BAIL JUDGMENTS TOPIC (MATCHING IMAGES 1-5) ───
-
-const NARROW_ISSUES = [
-  { id: 'all', label: 'All', count: '5,992' },
-  { id: 'parity', label: 'Parity', count: '149' },
-  { id: 'custody', label: 'Prolonged custody', count: '930' },
-  { id: 'delay', label: 'Trial delay', count: '165' },
-  { id: 'conditions', label: 'Bail conditions', count: '1,891' },
-  { id: 'special', label: 'NDPS, UAPA and special Acts', count: '689' },
+// ─── EXTENSIBLE COURT REGISTRY ───
+// For now Supreme Court is active (35,415 judgments in Neon + R2).
+// High Courts are structured so Wave 2 ETL can be enabled immediately.
+const COURT_REGISTRY = [
+  { code: 'SC', name: 'Supreme Court of India', shortName: 'Supreme Court', count: 35415, active: true },
+  { code: 'BOM_HC', name: 'High Court of Bombay', shortName: 'Bombay HC', count: 0, active: false },
+  { code: 'DEL_HC', name: 'High Court of Delhi', shortName: 'Delhi HC', count: 0, active: false },
+  { code: 'ALL_HC', name: 'High Court of Allahabad', shortName: 'Allahabad HC', count: 0, active: false },
+  { code: 'CAL_HC', name: 'High Court of Calcutta', shortName: 'Calcutta HC', count: 0, active: false },
+  { code: 'MAD_HC', name: 'High Court of Madras', shortName: 'Madras HC', count: 0, active: false },
+  { code: 'KAR_HC', name: 'High Court of Karnataka', shortName: 'Karnataka HC', count: 0, active: false },
+  { code: 'GUJ_HC', name: 'High Court of Gujarat', shortName: 'Gujarat HC', count: 0, active: false },
+  { code: 'PH_HC', name: 'High Court of Punjab & Haryana', shortName: 'Punjab & Haryana HC', count: 0, active: false },
 ];
 
-const RECENT_DECISIONS = [
-  {
-    id: 'rd-1',
-    title: 'State of Punjab v. Balraj Singh @ Billa',
-    court: 'Supreme Court of India',
-    date: '2 Jun 2026',
-    synopsis:
-      'An FIR was lodged under sections 21(c), 29, 61 and 85 of the NDPS Act alleging that the respondent, while incarcerated, directed co-accused persons to collect heroin from a canal area and maintain a supply chain, and that he continued to operate a...',
-    citation: '(2026) 3 SCC 412',
-    ratio:
-      'Section 37 NDPS Act conditions must be strictly evaluated even when custody is prolonged, where active conspiracy from jail is prima facie established.',
-  },
-  {
-    id: 'rd-2',
-    title: 'Rambalak v. State of U.P',
-    court: 'Supreme Court of India',
-    date: '19 May 2026',
-    synopsis:
-      'The appellant had applied for bail in a criminal case involving offences punishable under sections 419, 420, 467, 468 and 471 of the Indian Penal Code. The High Court, while exercising its bail jurisdiction, dismissed the second bail application and,...',
-    citation: '(2026) 2 SCC 789',
-    ratio:
-      'Repeated bail applications require demonstrated change in circumstances, but period of pre-trial incarceration exceeding half the maximum sentence warrants bail under Article 21.',
-  },
+// ─── SUBSTANTIVE LEGAL DOMAINS (FROM NEON DB METADATA) ───
+const DOMAIN_OPTIONS = [
+  { id: 'ALL', label: 'All Domains', count: 35415 },
+  { id: 'CRIMINAL', label: 'Criminal Law', count: 7686 },
+  { id: 'CIVIL_PROPERTY', label: 'Civil & Property', count: 7405 },
+  { id: 'CONSTITUTIONAL', label: 'Constitutional', count: 5575 },
+  { id: 'EMPLOYMENT', label: 'Service & Labor', count: 4876 },
+  { id: 'TAXATION', label: 'Taxation & Revenue', count: 4080 },
+  { id: 'CORPORATE', label: 'Corporate & Commercial', count: 1942 },
+  { id: 'ENVIRONMENTAL', label: 'Environmental', count: 850 },
+  { id: 'FAMILY', label: 'Family & Matrimonial', count: 758 },
+  { id: 'TENANCY', label: 'Tenancy & Rent', count: 735 },
+  { id: 'BANKING', label: 'Banking & IBC', count: 729 },
+  { id: 'CONSUMER', label: 'Consumer Protection', count: 548 },
+  { id: 'CYBER', label: 'Cyber & IT', count: 142 },
+  { id: 'IP', label: 'Intellectual Property', count: 89 },
 ];
 
-const LEADING_JUDGMENTS = [
-  {
-    id: 'lj-1',
-    title: 'Puran, Shekhar v. Rambilas & Anr., State of Maharashtra &',
-    court: 'Supreme Court of India',
-    date: '3 May 2001',
-    citedBy: 139,
-    synopsis:
-      'The petitioner, charged with offences under Sections 498-A and 304-B of the Indian Penal Code following the death of his wife, Puja Agrawal, within a year of marriage, was granted bail by the Additional Sessions Judge, Nagpur. The High Court...',
-    citation: '(2001) 6 SCC 338',
-    ratio:
-      'One who seeks cancellation of bail under Section 439(2) CrPC must demonstrate that the order was perverse, arbitrary, or that post-release conduct warrants revocation.',
-  },
-  {
-    id: 'lj-2',
-    title: 'Sunjay Dutt v. State (Ii)',
-    court: 'Supreme Court of India',
-    date: '9 Sept 1994',
-    citedBy: 94,
-    synopsis:
-      'Construction of provisions of the Terrorist and Disruptive Activities (Prevention) Act, 1987, relating to unauthorised possession of arms, bail on default of investigation, and general bail conditions.',
-    citation: '(1994) 5 SCC 410',
-    ratio:
-      'Indefeasible right to default bail under Section 167(2) CrPC is enforceable only until the chargesheet or extension application is submitted.',
-  },
-  {
-    id: 'lj-3',
-    title: 'Prasanta Kumar Sarkar v. Ashis Chatterjee',
-    court: 'Supreme Court of India',
-    date: '29 Oct 2010',
-    citedBy: 25,
-    synopsis:
-      'Respondent No.1 was accused of murdering an elderly widow by strangulation. The Additional Chief Judicial Magistrate rejected three applications for bail, and the Court of Session also denied bail. Despite these rejections, the High Court later granted...',
-    citation: '(2010) 14 SCC 496',
-    ratio:
-      'Enunciated the mandatory factors for regular bail: nature of charge, severity of punishment, reasonable apprehension of tampering, and prima facie satisfaction.',
-  },
-  {
-    id: 'lj-4',
-    title: 'Union of India v. Sankal Chand Himatlal Sheth',
-    court: 'Supreme Court of India',
-    date: '19 Sept 1977',
-    citedBy: 22,
-    synopsis:
-      'The petitioner sought bail after surrendering, consequent to the State being granted leave to file an appeal against the petitioner’s acquittal by the High Court. An application for intervention was also considered by the Court.',
-    citation: '(1977) 4 SCC 193',
-    ratio:
-      'Bail discretion pending judicial review must preserve institutional liberty unless specific flight or interference risks are established on affidavit.',
-  },
-  {
-    id: 'lj-5',
-    title: 'Gurcharan Singh v. State (Delhi Administration)',
-    court: 'Supreme Court of India',
-    date: '6 Dec 1977',
-    citedBy: 21,
-    synopsis:
-      'The appellants were alleged conspirators in the murder of Sunder, a notorious dacoit, and were arrested between 10 June 1977 and 12 July 1977. The Sessions Judge, applying s.439(2) of the Criminal Procedure Code 1973, granted bail to the four...',
-    citation: '(1978) 1 SCC 118',
-    ratio:
-      'Overriding powers of High Court and Sessions Court under Section 439 CrPC are unfettered by Section 437 restrictions, but must be exercised judicially.',
-  },
-  {
-    id: 'lj-6',
-    title: 'The State v. Captain Jagjit Singh',
-    court: 'Supreme Court of India',
-    date: '14 Sept 1961',
-    citedBy: 21,
-    synopsis:
-      'The respondent, a former captain of the Indian Army, was employed in the Indian delegation of a French company when he was arrested in December 1960. He, along with two other persons employed in the Ministry of Defence and Army Headquarter...',
-    citation: '(1962) 3 SCR 622',
-    ratio:
-      'In offences affecting State security or official secrets, bail is ordinarily declined unless trial delay creates egregious prejudice without prosecutorial justification.',
-  },
-  {
-    id: 'lj-7',
-    title: 'Superintendent, Narcotics Central v. R. Paulsamy',
-    court: 'Supreme Court of India',
-    date: '30 Mar 2000',
-    citedBy: 19,
-    synopsis:
-      'The respondent, a Superintendent of Customs, and his wife faced prosecution under Sections 8C, 21, 27A, 28, and 29 of the Narcotic Drugs and Psychotropic Substances Act, 1985, and Sections 193 and 120B of the Indian Penal Code, following the...',
-    citation: '(2000) 9 SCC 549',
-    ratio:
-      'Twin conditions under Section 37 NDPS Act require the court to record reasonable grounds that accused is not guilty before granting bail.',
-  },
-  {
-    id: 'lj-8',
-    title: 'Ranjitsing Brahmajeetsing Sharma v. State of Maharashtra',
-    court: 'Supreme Court of India',
-    date: '7 Apr 2005',
-    citedBy: 19,
-    synopsis:
-      'A case involving the printing of counterfeit stamps and forgery across several states, including Maharashtra, was uncovered during the tenure of the appellant, who was then Commissioner of Police, Pune. The investigation initially proceeded under...',
-    citation: '(2005) 5 SCC 294',
-    ratio:
-      'Special statute restrictions (MCOCA/UAPA) do not strip the court of its duty to arrive at a prima facie assessment based on legal and admissible evidence.',
-  },
-  {
-    id: 'lj-9',
-    title: 'State Through Delhi Administration v. Sanjay Gandhi',
-    court: 'Supreme Court of India',
-    date: '5 May 1978',
-    citedBy: 18,
-    synopsis:
-      'The Central Bureau of Investigation (CBI) initiated prosecution against the respondent, designated as Accused No. 2, and his co-accused Shri Vidya Charan...',
-    citation: '(1978) 2 SCC 411',
-    ratio:
-      'Rejection of bail is when bail is refused at inception; cancellation of bail interferes with liberty already secured and demands higher standard of proof of tampering.',
-  },
-  {
-    id: 'lj-10',
-    title: 'Col. Dr. B. Ramachandra Rao v. The State of Orissa',
-    court: 'Supreme Court of India',
-    date: '11 Aug 1971',
-    citedBy: 17,
-    synopsis:
-      'The petitioner, Col. Dr. B. Ramachandra Rao, an undertrial prisoner confined in Bhubaneshwar sub-jail, filed two petitions: a habeas corpus petition (W.P. No. 601 of...',
-    citation: '(1972) 3 SCC 256',
-    ratio:
-      'Detention pursuant to remand orders by a competent criminal court cannot be challenged via habeas corpus; proper remedy is regular bail under CrPC.',
-  },
-];
-
-const THE_LAW_CARDS = [
-  {
-    statute: 'Code of Criminal Procedure, 1973',
-    section: 'Section 439',
-    replacedBy: 'Now: BNSS Section 483',
-    description: 'Special powers of High Court or Court of Session regarding bail.',
-  },
-  {
-    statute: 'Code of Criminal Procedure, 1973',
-    section: 'Section 437',
-    replacedBy: 'Now: BNSS Section 480',
-    description: 'When bail may be taken in case of non-bailable offence by Magistrate.',
-  },
-  {
-    statute: 'Constitution of India',
-    section: 'Article 21',
-    replacedBy: 'Fundamental Right to Personal Liberty',
-    description: 'No person shall be deprived of life or personal liberty except according to procedure established by law.',
-  },
-];
-
-const LANDMARK_PRINCIPLES = [
-  {
-    citation: 'State of Rajasthan v. Balchand, (1977) 4 SCC 308',
-    summary: 'Expressed the general preference for bail where detention is not justified by risk or other compelling considerations. (Bail is the rule, jail is the exception).',
-  },
-  {
-    citation: 'Kalyan Chandra Sarkar v. Rajesh Ranjan, (2004) 7 SCC 528',
-    summary: 'Explained the relevant factors for bail and the need for reasons when applications are repeated.',
-  },
-  {
-    citation: 'Dataram Singh v. State of Uttar Pradesh, (2018) 3 SCC 22',
-    summary: 'Emphasised the presumption of innocence and the need for balanced consideration of liberty pending trial.',
-  },
-  {
-    citation: 'Satender Kumar Antil v. Central Bureau of Investigation, (2022) 10 SCC 51',
-    summary: 'Set out directions addressing unnecessary arrests and bail practices across categories of criminal cases.',
-  },
-];
-
-const FAQ_LIST = [
-  {
-    q: 'Does an accused have a right to regular bail?',
-    a: 'In bailable offences, bail is an absolute right under Section 436 CrPC (Section 478 BNSS) upon furnishing solvent surety. In non-bailable offences, bail is discretionary, but as laid down in State of Rajasthan v. Balchand, the fundamental jurisprudence is that bail is the rule and imprisonment the exception.',
-  },
-  {
-    q: 'Can regular bail be sought before the charge-sheet?',
-    a: 'Yes. An accused can apply for regular bail under Section 439 CrPC (Section 483 BNSS) at any time after being arrested and remanded to judicial custody, regardless of whether investigation is complete or charge-sheet is filed.',
-  },
-  {
-    q: 'Does a serious offence automatically prevent bail?',
-    a: 'No. The seriousness of the offence and quantum of punishment are critical factors, but the court must balance them against prima facie evidence, parity with co-accused, length of pre-trial detention, and absence of flight risk or witness tampering.',
-  },
-  {
-    q: 'Can bail be cancelled after release?',
-    a: 'Yes. Under Section 439(2) CrPC (Section 483(3) BNSS), the High Court or Sessions Court can cancel bail if the accused tampers with evidence, threatens witnesses, absconds, or commits subsequent offences while on bail.',
-  },
-];
-
-const RELATED_TOPICS = [
-  {
-    title: 'Anticipatory bail',
-    count: '3,062',
-    statutes: 'Section 438 CrPC · Section 482 BNSS',
-  },
-  {
-    title: 'Default bail',
-    count: '230',
-    statutes: 'Section 167(2) CrPC · Section 187 BNSS',
-  },
-  {
-    title: 'FIR quashing',
-    count: '10,837',
-    statutes: 'Section 482 CrPC · Section 528 BNSS',
-  },
-  {
-    title: 'Cheque bounce',
-    count: '10,016',
-    statutes: 'Sections 138 to 148 Negotiable Instruments Act',
-  },
-  {
-    title: '498A cruelty',
-    count: '6,915',
-    statutes: 'Section 498A IPC · Sections 85 and 86 BNS',
-  },
-];
-
-const SECTIONS_COME_UP = [
-  { sec: 'IPC 34', desc: 'Acts done by several persons in furtherance of common intention' },
-  { sec: 'IPC 147', desc: 'Punishment for rioting' },
-  { sec: 'IPC 148', desc: 'Rioting, armed with deadly weapon' },
-  { sec: 'IPC 149', desc: 'Unlawful assembly — common object' },
-  { sec: 'IPC 302', desc: 'Punishment for murder' },
-  { sec: 'IPC 304', desc: 'Punishment for culpable homicide not amounting to murder' },
-  { sec: 'IPC 307', desc: 'Attempt to murder' },
-  { sec: 'IPC 324', desc: 'Voluntarily causing hurt by dangerous weapons or means' },
-  { sec: 'IPC 325', desc: 'Punishment for voluntarily causing grievous hurt' },
-  { sec: 'IPC 326', desc: 'Voluntarily causing grievous hurt by dangerous weapons or means' },
-  { sec: 'IPC 363', desc: 'Punishment for kidnapping' },
-  { sec: 'IPC 376', desc: 'Punishment for rape' },
-  { sec: 'IPC 379', desc: 'Punishment for theft' },
-  { sec: 'IPC 380', desc: 'Theft in dwelling house' },
-  { sec: 'IPC 304B', desc: 'Dowry death' },
-  { sec: 'CrPC 374', desc: 'Appeals from convictions' },
-];
-
-const JudgmentsPage = () => {
+export const JudgmentsPage = () => {
   const navigate = useNavigate();
-  const [searchQuery, setSearchQuery] = useState('');
-  const [activeIssueFilter, setActiveIssueFilter] = useState('all');
-  const [openFaqIndices, setOpenFaqIndices] = useState([0]); // first open by default
-  const [selectedJudgmentModal, setSelectedJudgmentModal] = useState(null);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [copiedItem, setCopiedItem] = useState(null);
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const toggleFaq = (idx) => {
-    if (openFaqIndices.includes(idx)) {
-      setOpenFaqIndices(openFaqIndices.filter((i) => i !== idx));
+  // Court and Domain Categorization State
+  const [selectedCourt, setSelectedCourt] = useState(() => searchParams.get('court') || 'SC');
+  const [selectedDomain, setSelectedDomain] = useState(() => searchParams.get('domain') || 'ALL');
+
+  // Topics and Issues State
+  const [topics, setTopics] = useState([]);
+  const [activeTopicSlug, setActiveTopicSlug] = useState(() => searchParams.get('topic') || '');
+  const [activeIssueFilter, setActiveIssueFilter] = useState(() => searchParams.get('issue') || 'all');
+  const [topicDetail, setTopicDetail] = useState(null);
+
+  // Search State
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
+  const [searchResults, setSearchResults] = useState(null);
+  const [isSearching, setIsSearching] = useState(false);
+
+  // Precedents Data State
+  const [precedents, setPrecedents] = useState([]);
+  const [totalMatches, setTotalMatches] = useState(35415);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  // Slide-over Drawer State (R2 / Neon Reader)
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [drawerData, setDrawerData] = useState(null);
+  const [drawerTab, setDrawerTab] = useState('FULL_TEXT'); // 'FULL_TEXT' | 'IRAC'
+  const [activePageIdx, setActivePageIdx] = useState(0);
+
+  // Toast & Copied State
+  const [copiedItem, setCopiedItem] = useState(null);
+  const [toastMsg, setToastMsg] = useState(null);
+
+  const showToast = (msg, duration = 3000) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), duration);
+  };
+
+  // 1. Initial Load: Fetch topics metadata
+  useEffect(() => {
+    let mounted = true;
+    async function loadTopicsList() {
+      try {
+        const data = await getJudgmentTopics();
+        if (mounted && Array.isArray(data) && data.length > 0) {
+          setTopics(data);
+        }
+      } catch (err) {
+        console.warn('Could not load topics list from backend:', err);
+      }
+    }
+    loadTopicsList();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // 2. Fetch Precedents from Database Metadata based on Court / Domain / Topic / Query
+  const fetchPrecedentsList = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      // If a topic is selected, fetch topic detail with its issue pills
+      if (activeTopicSlug) {
+        try {
+          const tDetail = await getTopicDetail(activeTopicSlug, {
+            issue: activeIssueFilter !== 'all' ? activeIssueFilter : '',
+            court: selectedCourt,
+            q: searchQuery.trim(),
+            limit: 30,
+          });
+          setTopicDetail(tDetail);
+          if (tDetail?.judgments) {
+            setPrecedents(tDetail.judgments);
+            setTotalMatches(tDetail.judgments.length);
+            setLoading(false);
+            return;
+          }
+        } catch (tErr) {
+          console.warn('Topic detail fetch notice:', tErr);
+        }
+      }
+
+      // Default: Search over the full index (supports Court, Domain, Query)
+      const resp = await searchJudgments({
+        q: searchQuery.trim(),
+        court: selectedCourt,
+        domain: selectedDomain !== 'ALL' ? selectedDomain : '',
+        topic: activeTopicSlug || '',
+        issue: activeIssueFilter !== 'all' ? activeIssueFilter : '',
+        limit: 30,
+      });
+
+      setPrecedents(resp?.results || []);
+      setTotalMatches(resp?.totalResults || resp?.results?.length || 0);
+    } catch (err) {
+      console.error('Error fetching precedents:', err);
+      setError(err.message || 'Could not load precedents.');
+      setPrecedents([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedCourt, selectedDomain, activeTopicSlug, activeIssueFilter, searchQuery]);
+
+  useEffect(() => {
+    fetchPrecedentsList();
+  }, [fetchPrecedentsList]);
+
+  // 3. Debounced Search Handler
+  const handleSearchChange = (e) => {
+    const val = e.target.value;
+    setSearchQuery(val);
+  };
+
+  const handleClearSearch = () => {
+    setSearchQuery('');
+    setActiveTopicSlug('');
+    setActiveIssueFilter('all');
+    setSelectedDomain('ALL');
+  };
+
+  // 4. Jurisdiction & Domain Selection Handlers
+  const handleSelectCourt = (courtCode) => {
+    setSelectedCourt(courtCode);
+    setActiveTopicSlug('');
+    setActiveIssueFilter('all');
+  };
+
+  const handleSelectDomain = (domainId) => {
+    setSelectedDomain(domainId);
+    setActiveTopicSlug('');
+    setActiveIssueFilter('all');
+  };
+
+  const handleSelectTopic = (slug) => {
+    if (activeTopicSlug === slug) {
+      setActiveTopicSlug('');
     } else {
-      setOpenFaqIndices([...openFaqIndices, idx]);
+      setActiveTopicSlug(slug);
+    }
+    setActiveIssueFilter('all');
+  };
+
+  const handleSelectIssue = (issueSlug) => {
+    setActiveIssueFilter(issueSlug);
+  };
+
+  // 5. Drawer Opening (Fetches Full Reading Drawer from Cloudflare R2 via Spring Boot)
+  const handleOpenDrawer = async (authorityId) => {
+    if (!authorityId) return;
+    setDrawerOpen(true);
+    setDrawerLoading(true);
+    setDrawerData(null);
+    setActivePageIdx(0);
+
+    try {
+      const data = await getPublicAuthorityDrawer(authorityId);
+      setDrawerData(data);
+      // If R2 drawer has full text pages, start on FULL_TEXT tab; else IRAC
+      if (data?.fullTextPages && data.fullTextPages.length > 0) {
+        setDrawerTab('FULL_TEXT');
+      } else {
+        setDrawerTab('IRAC');
+      }
+    } catch (err) {
+      console.error('Failed to load judgment authority drawer:', err);
+      showToast('Could not load authority drawer from R2.');
+    } finally {
+      setDrawerLoading(false);
     }
   };
 
+  // Copy helpers
   const handleCopyCitation = (text, id) => {
+    if (!text) return;
     navigator.clipboard.writeText(text);
     setCopiedItem(id);
+    showToast(`Copied citation: ${text}`);
     setTimeout(() => setCopiedItem(null), 2000);
   };
 
-  // Filter leading judgments based on search query
-  const filteredJudgments = LEADING_JUDGMENTS.filter((j) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      j.title.toLowerCase().includes(q) ||
-      j.synopsis.toLowerCase().includes(q) ||
-      j.court.toLowerCase().includes(q)
-    );
-  });
+  const handleCopyRatio = (ratioText) => {
+    if (!ratioText) return;
+    navigator.clipboard.writeText(ratioText);
+    showToast('Copied Ratio Decidendi to clipboard');
+  };
+
+  // Filter topics for the active domain
+  const visibleTopics = selectedDomain === 'ALL'
+    ? topics
+    : topics.filter((t) => t.primaryDomain === selectedDomain);
+
+  const activeCourtObj = COURT_REGISTRY.find((c) => c.code === selectedCourt) || COURT_REGISTRY[0];
+  const activeDomainObj = DOMAIN_OPTIONS.find((d) => d.id === selectedDomain) || DOMAIN_OPTIONS[0];
 
   return (
     <div className="judgments-page-wrapper">
       <div className="judgments-topic-container">
         {/* ─── BREADCRUMBS ─── */}
         <nav className="topic-breadcrumbs">
-          <span className="crumb-root" onClick={() => navigate('/judgments')}>
-            Judgments
+          <span className="crumb-root" onClick={handleClearSearch}>
+            Judgments Library
           </span>
           <ChevronRight size={13} className="crumb-sep" />
-          <span className="crumb-active">Regular bail</span>
+          <span className="crumb-active">{activeCourtObj.name}</span>
+          {selectedDomain !== 'ALL' && (
+            <>
+              <ChevronRight size={13} className="crumb-sep" />
+              <span className="crumb-active">{activeDomainObj.label}</span>
+            </>
+          )}
+          {activeTopicSlug && (
+            <>
+              <ChevronRight size={13} className="crumb-sep" />
+              <span className="crumb-active">
+                {topicDetail?.title || activeTopicSlug.replace(/-/g, ' ')}
+              </span>
+            </>
+          )}
         </nav>
 
-        {/* ─── TOPIC HERO HEADER ─── */}
-        <header className="topic-header-section">
-          <div className="topic-title-row">
-            <h1 className="topic-main-title">Regular Bail Judgments</h1>
-            <span className="topic-count-pill">5,992 Judgments</span>
-          </div>
-
-          <p className="topic-lead-subtitle">
-            Read Supreme Court and High Court judgments on regular bail, parity, prolonged custody, trial delays and bail conditions.
-          </p>
-
-          <div className="topic-meta-bar">
-            <span>Supreme Court &amp; High Court judgments</span>
-            <span className="meta-dot">·</span>
-            <span>545 from the Supreme Court</span>
-            <span className="meta-dot">·</span>
-            <span>Updated 12 October 2026</span>
-          </div>
-
-          {/* ─── SEARCH INPUT (IMAGE 1) ─── */}
-          <div className="topic-search-wrap">
-            <Search size={18} className="topic-search-icon" />
-            <input
-              type="text"
-              className="topic-search-input"
-              placeholder="Search regular bail judgments by case name, court or keyword..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          </div>
-        </header>
-
-        {/* ─── NARROW BY ISSUE FILTER PILLS (IMAGE 1) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">NARROW BY ISSUE</h2>
-          <div className="narrow-pills-row">
-            {NARROW_ISSUES.map((issue) => {
-              const isActive = activeIssueFilter === issue.id;
+        {/* ─── JURISDICTION / COURT SELECTOR (EXTENSIBLE FOR HIGH COURTS) ─── */}
+        <div className="court-jurisdiction-section">
+          <div className="court-tabs-bar" role="tablist" aria-label="Courts">
+            {COURT_REGISTRY.map((c) => {
+              const isSelected = c.code === selectedCourt;
               return (
                 <button
-                  key={issue.id}
-                  className={`narrow-pill ${isActive ? 'active' : ''}`}
-                  onClick={() => setActiveIssueFilter(issue.id)}
+                  key={c.code}
+                  className={`court-tab-card ${isSelected ? 'active' : ''}`}
+                  onClick={() => handleSelectCourt(c.code)}
+                  role="tab"
+                  aria-selected={isSelected}
+                  title={c.description}
                 >
-                  <span>{issue.label}</span>
-                  <span className="narrow-pill-count">{issue.count}</span>
+                  <Building size={14} />
+                  <span>{c.shortName}</span>
+                  {c.active ? (
+                    <span className="court-badge-count">{c.count.toLocaleString()}</span>
+                  ) : (
+                    <span className="court-badge-next">Wave 2</span>
+                  )}
                 </button>
               );
             })}
           </div>
-        </section>
+        </div>
 
-        {/* ─── ABOUT THIS ISSUE (IMAGE 1) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">ABOUT THIS ISSUE</h2>
-          <p className="about-issue-paragraph">
-            An application for regular bail asks a court to release an accused person who is in custody while investigation or trial continues. It is different from anticipatory bail, which protects against arrest, and from suspension of sentence following conviction. In ordinary prosecutions, the judge examines the specific accusation, available prima facie material, severity of punishment and the practical risks associated with release. A serious charge matters, but the offence label by itself does not decide detention.
-          </p>
-        </section>
-
-        {/* ─── APPLICABLE LAW CARD (IMAGE 1) ─── */}
-        <div className="applicable-law-card">
-          <h3 className="applicable-law-title">
-            Sections 437 and 439 CrPC · Sections 480 and 483 BNSS
-          </h3>
-          <div className="applicable-badge-row">
-            <span className="badge-new-codes">New criminal laws</span>
-            <span className="applicable-desc">
-              From 1 July 2024, Sections 480 and 483 of the Bharatiya Nagarik Suraksha Sanhita (BNSS) replace Sections 437 and 439 CrPC. Judgments decided under the earlier provision keep the section they interpreted.
+        {/* ─── HERO HEADER ─── */}
+        <header className="topic-header-section">
+          <div className="topic-title-row">
+            <h1 className="topic-main-title">
+              {topicDetail?.title || `${activeCourtObj.shortName} Judgments`}
+            </h1>
+            <span className="topic-count-pill">
+              {activeCourtObj.active ? `${totalMatches.toLocaleString()} Judgments` : 'Ready to Ingest'}
             </span>
           </div>
 
-          <div
-            className="nested-provision-card"
-            onClick={() => navigate('/acts')}
-            title="Inspect Section 439 in Acts & Sections"
-          >
-            <div>
-              <div className="provision-title">Section 439, Code of Criminal Procedure</div>
-              <div className="provision-sub">The provision, and every judgment that cites it.</div>
-            </div>
-            <ArrowRight size={16} className="provision-arrow" />
+          <p className="topic-lead-subtitle">
+            {topicDetail?.subtitle ||
+              'Access verified Supreme Court precedents, substantive ratios, and full-text reading drawers streaming directly from Cloudflare R2.'}
+          </p>
+
+          <div className="topic-meta-bar">
+            <span>{activeCourtObj.name}</span>
+            <span className="meta-dot">·</span>
+            <span>{selectedCourt === 'SC' ? '35,415 Judgments Ingested' : 'Shard Configured'}</span>
+            <span className="meta-dot">·</span>
+            <span style={{ color: '#047857', fontWeight: 600 }}>Cloudflare R2 Reading Drawers Active</span>
           </div>
+
+          {/* ─── SEARCH BAR ─── */}
+          <div className="topic-search-wrap">
+            <Search size={16} className="topic-search-icon" />
+            <input
+              type="text"
+              className="topic-search-input"
+              placeholder={`Search ${activeCourtObj.shortName} by case title, section (e.g. 439 CrPC, 138 NI Act, Art. 21) or keyword...`}
+              value={searchQuery}
+              onChange={handleSearchChange}
+            />
+            {searchQuery && (
+              <button
+                className="btn-clear-search"
+                onClick={() => setSearchQuery('')}
+                title="Clear query"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* ─── SUBSTANTIVE LEGAL DOMAIN FILTER TABS ─── */}
+        <div className="domain-tabs-scroll" role="tablist" aria-label="Legal Domains">
+          {DOMAIN_OPTIONS.map((d) => {
+            const isSelected = selectedDomain === d.id;
+            return (
+              <button
+                key={d.id}
+                className={`domain-pill-btn ${isSelected ? 'active' : ''}`}
+                onClick={() => handleSelectDomain(d.id)}
+                role="tab"
+                aria-selected={isSelected}
+              >
+                <span>{d.label}</span>
+                <span className="domain-pill-count">{d.count.toLocaleString()}</span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* ─── RECENT DECISIONS (IMAGE 1) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">RECENT DECISIONS</h2>
-          <div className="recent-decisions-grid">
-            {RECENT_DECISIONS.map((dec) => (
-              <div
-                key={dec.id}
-                className="judgment-card-box clickable"
-                onClick={() => setSelectedJudgmentModal(dec)}
-              >
-                <h3 className="judgment-card-title">{dec.title}</h3>
-                <div className="judgment-card-badges">
-                  <span className="tag-pill">{dec.court}</span>
-                  <span className="tag-pill">{dec.date}</span>
-                </div>
-                <p className="judgment-card-synopsis">{dec.synopsis}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* ─── LEADING JUDGMENTS (IMAGE 2) ─── */}
-        <section className="topic-section">
-          <div className="section-header-block">
-            <h2 className="topic-section-caption">LEADING JUDGMENTS</h2>
-            <p className="section-sub-text">
-              Supreme Court first, then the judgments the rest of the corpus cites most.
-            </p>
-          </div>
-
-          <div className="leading-judgments-grid">
-            {filteredJudgments.map((item) => (
-              <div
-                key={item.id}
-                className="judgment-card-box clickable"
-                onClick={() => setSelectedJudgmentModal(item)}
-              >
-                <h3 className="judgment-card-title">{item.title}</h3>
-                <div className="judgment-card-badges">
-                  <span className="tag-pill">{item.court}</span>
-                  <span className="tag-pill">{item.date}</span>
-                  {item.citedBy && (
-                    <span className="tag-pill cited">Cited by {item.citedBy}</span>
-                  )}
-                </div>
-                <p className="judgment-card-synopsis">{item.synopsis}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* ─── PAGINATION (IMAGE 3) ─── */}
-        <div className="topic-pagination-bar">
-          <button
-            className="pg-btn"
-            disabled={currentPage === 1}
-            onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-          >
-            «
-          </button>
-          <button
-            className="pg-btn"
-            disabled={currentPage === 1}
-            onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-          >
-            ‹
-          </button>
-          <button
-            className={`pg-btn ${currentPage === 1 ? 'active' : ''}`}
-            onClick={() => setCurrentPage(1)}
-          >
-            1
-          </button>
-          <button
-            className={`pg-btn ${currentPage === 2 ? 'active' : ''}`}
-            onClick={() => setCurrentPage(2)}
-          >
-            2
-          </button>
-          <span className="pg-ellipsis">...</span>
-          <button
-            className={`pg-btn ${currentPage === 300 ? 'active' : ''}`}
-            onClick={() => setCurrentPage(300)}
-          >
-            300
-          </button>
-          <button
-            className="pg-btn"
-            onClick={() => setCurrentPage((p) => Math.min(300, p + 1))}
-          >
-            ›
-          </button>
-          <button
-            className="pg-btn"
-            onClick={() => setCurrentPage(300)}
-          >
-            »
-          </button>
-        </div>
-
-        {/* ─── TREATISE ANALYSIS PARAGRAPHS (IMAGE 3) ─── */}
-        <section className="treatise-analysis-block">
-          <p>
-            Sections 437 and 439 of the Code of Criminal Procedure, 1973 historically governed important regular-bail powers; the corresponding provisions under the Bharatiya Nagarik Suraksha Sanhita, 2023 are Sections 480 and 483. The BNSS came into force on 1 July 2024, but savings rules matter for pending proceedings. Special statutes such as the NDPS Act and UAPA impose additional restrictions that ordinary bail standards alone cannot displace.
-          </p>
-          <p>
-            In <em>State of Rajasthan v. Balchand</em>, the Supreme Court articulated the familiar preference for bail over unnecessary imprisonment. In <em>Kalyan Chandra Sarkar v. Rajesh Ranjan</em> it stressed that the court must give legally relevant reasons, particularly when successive applications rely on changed circumstances. The court also considers whether an accused might abscond, influence witnesses, destroy evidence or commit further offences.
-          </p>
-          <p>
-            Bail litigation frequently turns on parity with a co-accused, lengthy custody, stalled trials, proposed conditions and statutory restrictions. Article 21 places a constitutional limit on disproportionate pre-trial detention. A reasoned bail order must connect these considerations to the particular record rather than treating custody as punishment before conviction.
-          </p>
-        </section>
-
-        {/* ─── WHAT COURTS LOOK AT (IMAGE 3) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">WHAT COURTS LOOK AT</h2>
-          <ul className="courts-checklist">
-            <li>
-              The court assesses prima facie material alongside flight risk, witness interference and the possibility of further offending.
-            </li>
-            <li>
-              The nature of the accusation and likely sentence matter but cannot substitute for individualised reasons.
-            </li>
-            <li>
-              A material change in circumstances can justify reconsideration of a previously refused bail request.
-            </li>
-            <li>
-              Prolonged detention and lack of trial progress raise independent Article 21 concerns.
-            </li>
-            <li>
-              Special-statute restrictions must be applied in addition to ordinary bail considerations.
-            </li>
-          </ul>
-        </section>
-
-        {/* ─── THE LAW (IMAGE 3) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">THE LAW</h2>
-          <div className="the-law-grid">
-            {THE_LAW_CARDS.map((law, idx) => (
-              <div key={idx} className="the-law-card">
-                <div className="the-law-header">
-                  <span className="law-statute-name">{law.statute}</span>
-                  <button
-                    className="btn-law-copy"
-                    title="Copy section reference"
-                    onClick={() => handleCopyCitation(`${law.statute} - ${law.section}`, idx)}
-                  >
-                    {copiedItem === idx ? <Check size={14} color="#16a34a" /> : <Copy size={14} />}
-                  </button>
-                </div>
-                <div className="law-section-title">{law.section}</div>
-                <div className="law-replaced-tag">{law.replacedBy}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* ─── LANDMARK JUDGMENTS (IMAGE 4) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">LANDMARK JUDGMENTS</h2>
-          <div className="landmark-principles-list">
-            {LANDMARK_PRINCIPLES.map((lp, idx) => (
-              <div key={idx} className="landmark-principle-item">
-                <BookOpen size={16} className="lp-icon" />
-                <div className="lp-content">
-                  <strong>{lp.citation}:</strong> {lp.summary}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* ─── FREQUENTLY ASKED QUESTIONS (IMAGE 4) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">FREQUENTLY ASKED QUESTIONS</h2>
-          <div className="faq-accordion-group">
-            {FAQ_LIST.map((faq, idx) => {
-              const isOpen = openFaqIndices.includes(idx);
+        {/* ─── PRECEDENT TOPICS FILTER PILLS (IF AVAILABLE FOR DOMAIN) ─── */}
+        {visibleTopics.length > 0 && (
+          <div className="topic-tabs-bar" style={{ marginBottom: '20px' }}>
+            <button
+              className={`topic-tab-pill ${!activeTopicSlug ? 'active' : ''}`}
+              onClick={() => setActiveTopicSlug('')}
+            >
+              <span>All {activeDomainObj.label} Topics</span>
+            </button>
+            {visibleTopics.map((t) => {
+              const isSelected = t.topicSlug === activeTopicSlug;
               return (
-                <div key={idx} className={`faq-card ${isOpen ? 'open' : ''}`}>
-                  <button className="faq-question-btn" onClick={() => toggleFaq(idx)}>
-                    <span>{faq.q}</span>
-                    {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                  </button>
-                  {isOpen && <div className="faq-answer-panel">{faq.a}</div>}
-                </div>
+                <button
+                  key={t.topicSlug}
+                  className={`topic-tab-pill ${isSelected ? 'active' : ''}`}
+                  onClick={() => handleSelectTopic(t.topicSlug)}
+                >
+                  <span>{t.title.replace(/\s+Judgments$/i, '')}</span>
+                  {t.totalJudgments > 0 && (
+                    <span className="topic-tab-count">{t.totalJudgments.toLocaleString()}</span>
+                  )}
+                </button>
               );
             })}
           </div>
-        </section>
+        )}
 
-        {/* ─── RELATED TOPICS (IMAGE 4) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">RELATED TOPICS</h2>
-          <div className="related-topics-grid">
-            {RELATED_TOPICS.map((topic, idx) => (
-              <div
-                key={idx}
-                className="related-topic-card clickable"
-                onClick={() => {
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-              >
-                <div className="related-topic-top">
-                  <span className="related-topic-title">{topic.title}</span>
-                  <span className="related-topic-count">{topic.count}</span>
-                </div>
-                <div className="related-topic-sub">{topic.statutes}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* ─── SECTIONS THAT COME UP (IMAGE 5) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">SECTIONS THAT COME UP</h2>
-          <div className="sections-grid-3col">
-            {SECTIONS_COME_UP.map((sec, idx) => (
-              <div
-                key={idx}
-                className="sec-action-card clickable"
-                onClick={() => navigate('/acts')}
-                title={`Inspect ${sec.sec} in Indian Acts`}
-              >
-                <div className="sec-action-left">
-                  <span className="sec-code-badge">{sec.sec}:</span>
-                  <span className="sec-desc-text">{sec.desc}</span>
-                </div>
-                <ArrowRight size={14} className="sec-arrow-icon" />
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* ─── DRAFT WITH THIS LAW (IMAGE 5) ─── */}
-        <section className="topic-section">
-          <h2 className="topic-section-caption">DRAFT WITH THIS LAW</h2>
-          <div className="actions-2col-grid">
-            <div
-              className="action-large-card clickable"
-              onClick={() => navigate('/workspaces?tab=drafting')}
-              title="Open Drafting Studio with Bail Application"
-            >
-              <div>
-                <div className="card-primary-title">Bail Application Format under BNSS &amp; CrPC</div>
-                <div className="card-primary-desc">
-                  Bail application format under BNSS and CrPC: regular, anticipatory and default bail samples, the right court, grounds and prayer, and a first draft.
-                </div>
-              </div>
-              <ArrowRight size={16} className="card-action-arrow" />
-            </div>
-
-            <div
-              className="action-large-card clickable"
-              onClick={() => navigate('/workspaces?tab=drafting')}
-              title="Open Drafting Studio with Anticipatory Bail Application"
-            >
-              <div>
-                <div className="card-primary-title">Anticipatory Bail Application Format under Section 482 BNSS</div>
-                <div className="card-primary-desc">
-                  Draft an anticipatory bail application under Section 482 BNSS for Sessions Court or High Court, before or after FIR, with grounds, affidavit and prayer.
-                </div>
-              </div>
-              <ArrowRight size={16} className="card-action-arrow" />
-            </div>
-          </div>
-        </section>
-
-        {/* ─── FREE TOOLS (IMAGE 5) ─── */}
-        <section className="topic-section" style={{ marginBottom: '60px' }}>
-          <h2 className="topic-section-caption">FREE TOOLS</h2>
-          <div className="actions-2col-grid">
-            <div
-              className="action-large-card clickable"
-              onClick={() => navigate('/acts')}
-              title="Check Bailable / Non-Bailable status"
-            >
-              <div>
-                <div className="card-primary-title">Is It Bailable? Check an Offence under the BNS and IPC</div>
-                <div className="card-primary-desc">
-                  Bailable or not, cognizable or not, compoundable or not, and the court that tries it.
-                </div>
-              </div>
-              <ArrowRight size={16} className="card-action-arrow" />
-            </div>
-
-            <div
-              className="action-large-card clickable"
-              onClick={() => navigate('/acts')}
-              title="Convert IPC to BNS Section"
-            >
-              <div>
-                <div className="card-primary-title">IPC to BNS Section Converter</div>
-                <div className="card-primary-desc">
-                  The BNS, BNSS or BSA section for an IPC, CrPC or Evidence Act section, and what changed.
-                </div>
-              </div>
-              <ArrowRight size={16} className="card-action-arrow" />
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {/* ─── MODAL: FULL JUDGMENT RATIO & PROPOSITIONS ─── */}
-      {selectedJudgmentModal && (
-        <div
-          className="modal-backdrop-dark"
-          onClick={() => setSelectedJudgmentModal(null)}
-        >
-          <div
-            className="judgment-modal-paper"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header-row">
-              <div>
-                <span className="modal-badge-court">{selectedJudgmentModal.court}</span>
-                <h2 className="modal-judgment-title">{selectedJudgmentModal.title}</h2>
-                <div className="modal-citation-sub">
-                  <span>{selectedJudgmentModal.citation || 'AIR / SCC Citation'}</span>
-                  <span>•</span>
-                  <span>Decided on {selectedJudgmentModal.date}</span>
-                  {selectedJudgmentModal.citedBy && (
-                    <>
-                      <span>•</span>
-                      <span>Cited by {selectedJudgmentModal.citedBy} judgments</span>
-                    </>
-                  )}
-                </div>
-              </div>
+        {/* ─── NARROW BY ISSUE PILLS (IF ACTIVE TOPIC HAS SUB-ISSUES) ─── */}
+        {topicDetail?.issuePills && topicDetail.issuePills.length > 0 && (
+          <section className="topic-section">
+            <h3 className="topic-section-caption">NARROW BY LEGAL ISSUE</h3>
+            <div className="narrow-pills-row">
               <button
-                className="btn-modal-close"
-                onClick={() => setSelectedJudgmentModal(null)}
+                className={`narrow-pill ${activeIssueFilter === 'all' ? 'active' : ''}`}
+                onClick={() => handleSelectIssue('all')}
               >
-                ✕
+                <span>All Issues</span>
               </button>
+              {topicDetail.issuePills.map((pill) => {
+                const isActive = activeIssueFilter === pill.issueSlug;
+                return (
+                  <button
+                    key={pill.issueSlug}
+                    className={`narrow-pill ${isActive ? 'active' : ''}`}
+                    onClick={() => handleSelectIssue(pill.issueSlug)}
+                  >
+                    <span>{pill.label}</span>
+                    <span className="narrow-pill-count">{pill.count.toLocaleString()}</span>
+                  </button>
+                );
+              })}
             </div>
+          </section>
+        )}
 
-            <div className="modal-body-scroll">
-              <div className="modal-section-group">
-                <h4 className="modal-group-title">LEGAL RATIO DECIDENDI</h4>
-                <div className="modal-ratio-box">
-                  {selectedJudgmentModal.ratio ||
-                    'In exercising bail powers under Section 439 CrPC / Section 483 BNSS, the court must balance the fundamental right of personal liberty under Article 21 against the societal need for a fair trial without risk of flight or witness tampering.'}
-                </div>
-              </div>
-
-              <div className="modal-section-group">
-                <h4 className="modal-group-title">CASE SUMMARY &amp; PROCEDURAL POSTURE</h4>
-                <p className="modal-synopsis-text">{selectedJudgmentModal.synopsis}</p>
-              </div>
-
-              <div className="modal-section-group">
-                <h4 className="modal-group-title">PRACTITIONER USAGE IN STATUTORY PLEADINGS</h4>
-                <p className="modal-synopsis-text">
-                  Cite this authority in Paragraph 8 of regular or anticipatory bail petitions to support the submission that detention cannot be punitive before guilt is proved.
-                </p>
-              </div>
-            </div>
-
-            <div className="modal-footer-row">
+        {/* ─── EXTENSIBLE HIGH COURT READINESS BANNER ─── */}
+        {!activeCourtObj.active && (
+          <div className="high-court-ready-card">
+            <Scale size={32} style={{ color: '#6366f1', marginBottom: '8px' }} />
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '1.05rem', fontWeight: 700, color: '#1e293b' }}>
+              {activeCourtObj.name} Shard Configured
+            </h3>
+            <p style={{ color: '#64748b', fontSize: '0.88rem', maxWidth: '600px', margin: '0 auto 16px auto', lineHeight: 1.5 }}>
+              This High Court is pre-registered in our schema. Run the Wave 2 ETL pipeline command below anytime to ingest and store all full-text reading drawers:
+            </p>
+            <code style={{ background: '#0f172a', color: '#38bdf8', padding: '8px 16px', borderRadius: '6px', fontSize: '0.82rem', display: 'inline-block', marginBottom: '14px' }}>
+              python ingest_precedents.py --courts {activeCourtObj.code} --storage-mode r2 --batch-size 500
+            </code>
+            <div>
               <button
                 className="btn-modal-action-dark"
-                onClick={() => {
-                  setSelectedJudgmentModal(null);
-                  navigate('/workspaces?tab=drafting');
-                }}
+                onClick={() => handleSelectCourt('SC')}
               >
-                <Scale size={15} />
-                <span>Cite in Drafting Studio Pleading</span>
+                Browse Supreme Court Judgments (35,415 Active)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ─── PRECEDENT CARDS SECTION (METADATA FROM NEON DB) ─── */}
+        {activeCourtObj.active && (
+          <section className="topic-section">
+            <div className="section-header-block">
+              <h2 className="topic-section-caption">
+                {searchQuery ? 'SEARCH RESULTS' : 'LEADING PRECEDENTS & AUTHORITIES'}
+              </h2>
+              <p className="section-sub-text">
+                Ranked by citation network hierarchy, bench strength, and substantive legal ratio.
+              </p>
+            </div>
+
+            {loading ? (
+              <div className="drawer-loading">
+                <RefreshCw className="animate-spin" size={24} />
+                <span>Loading verified precedents from Neon PostgreSQL...</span>
+              </div>
+            ) : precedents.length === 0 ? (
+              <div
+                className="drawer-loading"
+                style={{ padding: '40px 20px', background: '#f8fafc', borderRadius: '8px' }}
+              >
+                <Scale size={32} style={{ color: '#94a3b8' }} />
+                <p style={{ margin: 0, fontWeight: 600 }}>No precedents found matching your criteria.</p>
+                <span style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                  Try adjusting your search query or clear filters to view all precedents.
+                </span>
+                <button
+                  className="btn-modal-action-subtle"
+                  style={{ marginTop: '10px' }}
+                  onClick={handleClearSearch}
+                >
+                  Reset All Filters
+                </button>
+              </div>
+            ) : (
+              <div className="leading-judgments-grid">
+                {precedents.map((item) => (
+                  <div
+                    key={item.authorityId || item.primaryCitation}
+                    className="judgment-card-box clickable"
+                    onClick={() => handleOpenDrawer(item.authorityId)}
+                  >
+                    <div className="judgment-card-header-row">
+                      <h3 className="judgment-card-title">{item.caseTitle}</h3>
+                      <div className="judgment-card-badges">
+                        <span className="tag-pill">{item.courtName || 'Supreme Court of India'}</span>
+                        {item.judgmentDate && <span className="tag-pill">{item.judgmentDate}</span>}
+                        {item.primaryCitation && (
+                          <span className="tag-pill" style={{ color: '#4338ca', fontWeight: 600 }}>
+                            {item.primaryCitation}
+                          </span>
+                        )}
+                        {item.citedByCount > 0 && (
+                          <span
+                            className="tag-pill"
+                            style={{ background: '#ecfdf5', color: '#047857', fontWeight: 600 }}
+                          >
+                            Cited by {item.citedByCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {item.summary && (
+                      <p className="judgment-card-ratio">
+                        <strong>Ratio:</strong> {item.summary}
+                      </p>
+                    )}
+
+                    {item.keyPropositions && item.keyPropositions.length > 0 && (
+                      <div className="propositions-block">
+                        <span className="prop-lead">Key Legal Propositions:</span>
+                        <ul className="prop-list">
+                          {item.keyPropositions.slice(0, 2).map((prop, idx) => (
+                            <li key={idx}>{prop}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {item.actSectionTuples && item.actSectionTuples.length > 0 && (
+                      <div className="statutory-tuples-row">
+                        {item.actSectionTuples.slice(0, 4).map((t, idx) => (
+                          <span key={idx} className="tuple-pill">
+                            {t.replace(':', ' § ')}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="card-footer-actions">
+                      <button
+                        className="btn-read-full-judgment"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenDrawer(item.authorityId);
+                        }}
+                      >
+                        <BookOpen size={13} />
+                        <span>Read Full Judgment</span>
+                      </button>
+
+                      {item.primaryCitation && (
+                        <button
+                          className="btn-card-copy-cite"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCopyCitation(item.primaryCitation, item.authorityId);
+                          }}
+                        >
+                          {copiedItem === item.authorityId ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedItem === item.authorityId ? 'Copied' : 'Copy Cite'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      {/* ─── SLIDE-OVER IN-APP JUDGMENT DRAWER (CLOUDFLARE R2 STREAMING) ─── */}
+      {drawerOpen && (
+        <div className="in-app-drawer-backdrop" onClick={() => setDrawerOpen(false)}>
+          <div className="in-app-drawer-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-header">
+              <div className="drawer-title-meta">
+                <span className="drawer-badge">Cloudflare R2 In-App Authority Drawer</span>
+                <h3>{drawerData?.caseTitle || 'Loading Judgment Authority...'}</h3>
+                <div className="drawer-cites-row">
+                  {drawerData?.primaryCitation && (
+                    <span className="drawer-cite">{drawerData.primaryCitation}</span>
+                  )}
+                  {drawerData?.equivalentCitations?.map((ec, idx) => (
+                    <span key={idx} className="drawer-equiv-tag">
+                      {ec}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <button
+                className="btn-close-drawer"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close drawer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="drawer-tabs">
+              <button
+                className={`drawer-tab-btn ${drawerTab === 'FULL_TEXT' ? 'active' : ''}`}
+                onClick={() => setDrawerTab('FULL_TEXT')}
+              >
+                In-App Full Text ({drawerData?.fullTextPages?.length || 0} Pages)
               </button>
               <button
-                className="btn-modal-action-subtle"
-                onClick={() => setSelectedJudgmentModal(null)}
+                className={`drawer-tab-btn ${drawerTab === 'IRAC' ? 'active' : ''}`}
+                onClick={() => setDrawerTab('IRAC')}
               >
-                Close
+                Structured IRAC Brief
+              </button>
+            </div>
+
+            <div className="drawer-body">
+              {drawerLoading ? (
+                <div className="drawer-loading">
+                  <RefreshCw className="animate-spin" size={24} />
+                  <span>Streaming judgment pages from Cloudflare R2...</span>
+                </div>
+              ) : drawerTab === 'FULL_TEXT' ? (
+                <div className="full-text-pages-view">
+                  {drawerData?.fullTextPages && drawerData.fullTextPages.length > 0 ? (
+                    drawerData.fullTextPages.map((page) => (
+                      <div key={page.pageNumber} className="drawer-page-sheet">
+                        <span className="sheet-page-num">Page {page.pageNumber} of {drawerData.fullTextPages.length}</span>
+                        <pre className="sheet-markdown">{page.pageMarkdown}</pre>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="drawer-loading">
+                      <FileText size={32} style={{ color: '#94a3b8' }} />
+                      <p>Full-text reading drawer is not available for this record.</p>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="irac-content-view">
+                  {drawerData?.iracBrief?.facts && (
+                    <div className="irac-block">
+                      <span className="irac-label">Facts:</span>
+                      <p>{drawerData.iracBrief.facts}</p>
+                    </div>
+                  )}
+
+                  {drawerData?.iracBrief?.issuesFramed && drawerData.iracBrief.issuesFramed.length > 0 && (
+                    <div className="irac-block">
+                      <span className="irac-label">Issues Framed:</span>
+                      <ul>
+                        {drawerData.iracBrief.issuesFramed.map((iss, i) => (
+                          <li key={i}>{iss}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {drawerData?.iracBrief?.provisionsCited && drawerData.iracBrief.provisionsCited.length > 0 && (
+                    <div className="irac-block">
+                      <span className="irac-label">Statutes &amp; Provisions Cited:</span>
+                      <div className="prov-tags">
+                        {drawerData.iracBrief.provisionsCited.map((p, i) => (
+                          <span key={i} className="prov-pill">
+                            {p}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {drawerData?.iracBrief?.ratioDecidendi && (
+                    <div className="irac-block ratio-box">
+                      <span className="irac-label" style={{ color: '#047857' }}>
+                        Ratio Decidendi:
+                      </span>
+                      <p>
+                        <strong>{drawerData.iracBrief.ratioDecidendi}</strong>
+                      </p>
+                    </div>
+                  )}
+
+                  {drawerData?.iracBrief?.finalOrderHeld && (
+                    <div className="irac-block">
+                      <span className="irac-label">Final Order Held:</span>
+                      <p>{drawerData.iracBrief.finalOrderHeld}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="drawer-footer-row">
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {drawerData?.primaryCitation && (
+                  <button
+                    className="btn-modal-action-subtle"
+                    onClick={() => handleCopyCitation(drawerData.primaryCitation, 'drawer')}
+                  >
+                    <Copy size={13} />
+                    <span>Copy Citation</span>
+                  </button>
+                )}
+                {drawerData?.iracBrief?.ratioDecidendi && (
+                  <button
+                    className="btn-modal-action-subtle"
+                    onClick={() => handleCopyRatio(drawerData.iracBrief.ratioDecidendi)}
+                  >
+                    <span>Copy Ratio</span>
+                  </button>
+                )}
+              </div>
+
+              <button className="btn-modal-action-dark" onClick={() => setDrawerOpen(false)}>
+                Close Drawer
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* ─── TOAST NOTIFICATION ─── */}
+      {toastMsg && <div className="toast-popup">{toastMsg}</div>}
     </div>
   );
 };

@@ -58,15 +58,11 @@ export const FreeArgumentsStudio = ({
   onNewSession,
 }) => {
 
-  // ─── PHASE: 'intake' | 'chat' ───
-  const [phase, setPhase] = useState('intake');
-
   // ─── INTAKE FORM STATE ───
   const [matterTitle, setMatterTitle] = useState('');
   const [perspective, setPerspective] = useState('CLAIMANT_PETITIONER');
   const [legalDomain, setLegalDomain] = useState('GENERAL_CIVIL');
   const [linkedWorkspaceId, setLinkedWorkspaceId] = useState('');
-  const [showLinkDropdown, setShowLinkDropdown] = useState(false);
 
   // ─── CHAT SESSION STATE (isolated, never shared with workspace chat) ───
   const [sessionId, setSessionId] = useState(() => `freearg-${Date.now()}`);
@@ -115,13 +111,11 @@ export const FreeArgumentsStudio = ({
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
             setMessages(parsed);
-            setPhase('chat');
             return;
           }
         }
       } catch { /* ignore */ }
-      setPhase('chat');
-    } else if (!activeSession && phase === 'chat') {
+    } else if (!activeSession) {
       handleReset();
     }
   }, [activeSession?.sessionId, activeSession?.sheetId]);
@@ -211,21 +205,42 @@ export const FreeArgumentsStudio = ({
     setIsThinking(true);
 
     try {
-      const domainLabel = LEGAL_DOMAINS.find((d) => d.value === sessionConfig?.legalDomain)?.label || '';
-      const perspLabel = PERSPECTIVES.find((p) => p.value === sessionConfig?.perspective)?.label || '';
-      const enrichedPrompt = `[Domain: ${domainLabel}] [Perspective: ${perspLabel}] [Matter: ${sessionConfig?.matterTitle}]\n\n${userText}`;
+      const currentTitle = sessionConfig?.matterTitle || userText.slice(0, 50);
+      const currentConfig = sessionConfig || {
+        sessionId: sessionId || `freearg-${Date.now()}`,
+        matterTitle: currentTitle,
+        perspective: perspective || 'CLAIMANT_PETITIONER',
+        legalDomain: legalDomain || 'GENERAL_CIVIL',
+        linkedWorkspaceId: linkedWorkspaceId || null,
+        createdAt: new Date().toISOString(),
+      };
+      if (!sessionConfig) {
+        setSessionConfig(currentConfig);
+        setMatterTitle(currentTitle);
+        onSessionCreated?.({ ...currentConfig, preview: currentTitle });
+        const existing = loadFreeArgSessions();
+        const updated = [
+          { ...currentConfig, preview: currentTitle },
+          ...existing.filter((s) => s.sessionId !== currentConfig.sessionId),
+        ].slice(0, 20);
+        saveFreeArgSessions(updated);
+      }
 
-      const targetWsId = sessionConfig?.linkedWorkspaceId || null;
+      const domainLabel = LEGAL_DOMAINS.find((d) => d.value === currentConfig.legalDomain)?.label || 'General Civil';
+      const perspLabel = PERSPECTIVES.find((p) => p.value === currentConfig.perspective)?.label || 'Claimant / Petitioner';
+      const enrichedPrompt = `[Domain: ${domainLabel}] [Perspective: ${perspLabel}] [Matter: ${currentConfig.matterTitle}]\n\n${userText}`;
+
+      const targetWsId = currentConfig.linkedWorkspaceId || null;
       const response = await submitWorkspacePrompt(targetWsId, {
         promptText: enrichedPrompt,
         executionMode: 'ARGUMENTS',
         responseLanguage: 'English',
-        partyPerspective: sessionConfig?.perspective,
+        partyPerspective: currentConfig.perspective,
         temporary: !targetWsId,
       });
 
       // If a temporary or new workspace was created on the backend, update state so sheet generation works
-      if (response?.workspaceId && !sessionConfig?.linkedWorkspaceId) {
+      if (response?.workspaceId && !currentConfig.linkedWorkspaceId) {
         setSessionConfig((prev) => ({ ...prev, linkedWorkspaceId: response.workspaceId }));
         setLinkedWorkspaceId(response.workspaceId);
       }
@@ -304,9 +319,9 @@ export const FreeArgumentsStudio = ({
   };
 
   const handleReset = () => {
-    setPhase('intake');
     setMessages([]);
     setMatterTitle('');
+    setPromptInput('');
     setPerspective('CLAIMANT_PETITIONER');
     setLegalDomain('GENERAL_CIVIL');
     setLinkedWorkspaceId('');
@@ -330,152 +345,7 @@ export const FreeArgumentsStudio = ({
         </div>
       )}
 
-      {/* ─── PHASE 1: INTAKE FORM ─── */}
-      {phase === 'intake' && (
-        <div className="free-args-intake-wrapper">
-          <div className="free-args-intake-card">
-            <div className="free-args-intake-header">
-              <div className="free-args-intake-icon-badge">
-                <Scale size={22} strokeWidth={2} />
-              </div>
-              <div className="free-args-header-text">
-                <div className="free-args-title-row">
-                  <h2 className="free-args-intake-title">Courtroom Arguments Studio</h2>
-                  <span className="free-args-badge-mode">Independent Brief</span>
-                </div>
-                <p className="free-args-intake-subtitle">
-                  Formulate courtroom submissions, anticipate judicial grill questions, and build targeted statutory counter-rebuttals.
-                </p>
-              </div>
-            </div>
 
-            <form className="free-args-intake-form" onSubmit={handleStartSession}>
-
-              <div className="free-args-field">
-                <label className="free-args-label">
-                  <FileText size={14} />
-                  Argument Brief / Matter Title
-                </label>
-                <input
-                  type="text"
-                  className="free-args-input"
-                  placeholder="e.g. Interim Injunction under Sec 9 or Bail Application in NDPS Matter"
-                  value={matterTitle}
-                  onChange={(e) => setMatterTitle(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </div>
-
-              {/* 2-Column Responsive Row for Domain & Stance */}
-              <div className="free-args-form-row">
-                <div className="free-args-field">
-                  <label className="free-args-label">
-                    <Scale size={14} />
-                    Legal Domain
-                  </label>
-                  <select
-                    className="free-args-select"
-                    value={legalDomain}
-                    onChange={(e) => setLegalDomain(e.target.value)}
-                  >
-                    {LEGAL_DOMAINS.map((d) => (
-                      <option key={d.value} value={d.value}>{d.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="free-args-field">
-                  <label className="free-args-label">
-                    <ShieldCheck size={14} />
-                    Advocacy Stance
-                  </label>
-                  <div className="free-args-segmented-control">
-                    {PERSPECTIVES.map((p) => (
-                      <button
-                        key={p.value}
-                        type="button"
-                        className={`segmented-btn ${perspective === p.value ? 'active' : ''}`}
-                        onClick={() => setPerspective(p.value)}
-                      >
-                        {p.value === 'CLAIMANT_PETITIONER' ? 'Petitioner' : p.value === 'OPPOSITE_PARTY_RESPONDENT' ? 'Respondent' : 'Bench Grill'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="free-args-field">
-                <label className="free-args-label">
-                  <Briefcase size={14} />
-                  Link an Existing Matter
-                  <span className="free-args-label-optional"> (optional)</span>
-                </label>
-                <div className="free-args-link-matter-wrap">
-                  <div
-                    className="free-args-link-trigger"
-                    onClick={() => setShowLinkDropdown((v) => !v)}
-                  >
-                    <Briefcase size={14} className="free-args-link-icon" />
-                    <span className="free-args-link-label">
-                      {linkedWs ? linkedWs.title : 'No matter linked — standalone session'}
-                    </span>
-                    <ChevronDown
-                      size={14}
-                      className={`free-args-link-chevron ${showLinkDropdown ? 'rotated' : ''}`}
-                    />
-                  </div>
-                  {showLinkDropdown && (
-                    <div className="free-args-link-dropdown">
-                      <div
-                        className={`free-args-link-option ${!linkedWorkspaceId ? 'active' : ''}`}
-                        onClick={() => { setLinkedWorkspaceId(''); setShowLinkDropdown(false); }}
-                      >
-                        <X size={13} />
-                        No matter — standalone session
-                      </div>
-                      {workspaces.map((ws) => (
-                        <div
-                          key={ws.workspaceId}
-                          className={`free-args-link-option ${linkedWorkspaceId === ws.workspaceId ? 'active' : ''}`}
-                          onClick={() => { setLinkedWorkspaceId(ws.workspaceId); setShowLinkDropdown(false); }}
-                        >
-                          <Briefcase size={13} />
-                          {ws.title || 'Untitled Matter'}
-                        </div>
-                      ))}
-                      {workspaces.length === 0 && (
-                        <div className="free-args-link-empty">No matters found. Create one first.</div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {!linkedWorkspaceId ? (
-                  <div className="free-args-info-box">
-                    <Info size={14} />
-                    <span>Standalone mode is active. Instant legal analysis and bench Q&A work immediately without saving to a case file.</span>
-                  </div>
-                ) : (
-                  <div className="free-args-info-box linked-active">
-                    <Briefcase size={14} />
-                    <span>Linked to matter <strong>{linkedWs?.title}</strong>. Full statutory Argument Sheet generation is enabled.</span>
-                  </div>
-                )}
-              </div>
-
-              <button type="submit" className="free-args-start-btn" disabled={!matterTitle.trim()}>
-                <Scale size={16} />
-                <span>Initialize Arguments Studio</span>
-                <ChevronRight size={16} />
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ─── PHASE 2: CHAT ─── */}
-      {phase === 'chat' && (
         <div className={`free-args-chat-layout ${showArgSheet ? 'split-view' : ''}`}>
 
           {/* LEFT: CHAT PANE */}
@@ -487,12 +357,12 @@ export const FreeArgumentsStudio = ({
                   <Gavel size={14} />
                 </div>
                 <div>
-                  <div className="free-args-chat-title">{sessionConfig?.matterTitle}</div>
+                  <div className="free-args-chat-title">{sessionConfig?.matterTitle || matterTitle || 'Courtroom Arguments Studio'}</div>
                   <div className="free-args-chat-meta">
-                    {LEGAL_DOMAINS.find((d) => d.value === sessionConfig?.legalDomain)?.label}
+                    {LEGAL_DOMAINS.find((d) => d.value === (sessionConfig?.legalDomain || legalDomain))?.label || 'General Civil'}
                     {' · '}
-                    {PERSPECTIVES.find((p) => p.value === sessionConfig?.perspective)?.label}
-                    {linkedWs ? ` · Linked: ${linkedWs.title}` : ' · Standalone'}
+                    {PERSPECTIVES.find((p) => p.value === (sessionConfig?.perspective || perspective))?.label || 'Claimant / Petitioner'}
+                    {linkedWs ? ` · Linked: ${linkedWs.title}` : ' · Standalone Session'}
                   </div>
                 </div>
               </div>
@@ -523,6 +393,23 @@ export const FreeArgumentsStudio = ({
             </div>
 
             <div className="free-args-messages">
+              {messages.length === 0 && (
+                <div className="free-args-empty-hero">
+                  <div className="free-args-empty-icon">
+                    <Scale size={28} strokeWidth={2} />
+                  </div>
+                  <h3>Courtroom Arguments Studio</h3>
+                  <p>
+                    Formulate courtroom submissions, anticipate judicial grill questions, and build targeted statutory counter-rebuttals.
+                  </p>
+                  <div className="free-args-empty-badges">
+                    <span className="free-args-pill">Senior Counsel Voice</span>
+                    <span className="free-args-pill">Grounded in Bare Acts</span>
+                    <span className="free-args-pill">Table 2B Statutory Framework</span>
+                  </div>
+                </div>
+              )}
+
               {messages.map((msg) => {
                 const isUser = msg.sender === 'user';
                 return (
@@ -680,7 +567,6 @@ export const FreeArgumentsStudio = ({
             </div>
           )}
         </div>
-      )}
     </div>
   );
 };
