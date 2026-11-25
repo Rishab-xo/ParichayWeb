@@ -83,3 +83,27 @@ export async function searchJudgments({ q = '', domain = '', court = '', topic =
 export async function getPublicAuthorityDrawer(authorityId) {
     return fetchJson(`/judgments/${encodeURIComponent(authorityId)}/drawer`);
 }
+
+/**
+ * GET /api/v1.0/judgments/{authorityId}/related
+ * Fetches citation summary counts plus initial Cited By, Relies On, and Anti-Drift Similar Cases.
+ */
+export async function getRelatedJudgments(authorityId, limit = 15) {
+    return fetchJson(`/judgments/${encodeURIComponent(authorityId)}/related?limit=${encodeURIComponent(limit)}`);
+}
+
+/**
+ * GET /api/v1.0/judgments/{authorityId}/related/citations
+ * Fetches paginated and treatment-filtered Cited By / Relies On rows without re-running vector ANN.
+ */
+export async function getRelatedCitationsPage(
+    authorityId,
+    { direction = 'CITED_BY', treatment = 'ALL', offset = 0, limit = 20 } = {}
+) {
+    const params = new URLSearchParams();
+    params.append('direction', direction);
+    params.append('treatment', treatment);
+    params.append('offset', String(offset));
+    params.append('limit', String(limit));
+    return fetchJson(`/judgments/${encodeURIComponent(authorityId)}/related/citations?${params.toString()}`);
+}

@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback, useTransition } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
   ChevronRight,
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   Scale,
@@ -25,6 +26,8 @@ import {
   searchJudgments,
   getPublicAuthorityDrawer,
 } from '../services/judgmentApi';
+import RelatedJudgmentsPanel from '../components/RelatedJudgmentsPanel';
+import JudgmentFullTextPagesView from '../components/JudgmentFullTextPagesView';
 import '../styles/JudgmentsPage.css';
 
 // ─── EXTENSIBLE COURT REGISTRY ───
@@ -89,8 +92,12 @@ export const JudgmentsPage = () => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerData, setDrawerData] = useState(null);
-  const [drawerTab, setDrawerTab] = useState('FULL_TEXT'); // 'FULL_TEXT' | 'IRAC'
-  const [activePageIdx, setActivePageIdx] = useState(0);
+  const [drawerTab, setDrawerTab] = useState('FULL_TEXT'); // 'FULL_TEXT' | 'IRAC' | 'RELATED'
+  const [activeAuthorityId, setActiveAuthorityId] = useState(null);
+  const [drawerHistory, setDrawerHistory] = useState([]);
+  const [pendingAnchor, setPendingAnchor] = useState(null);
+  const drawerRequestRef = useRef(0);
+  const relatedCacheRef = useRef(new Map());
 
   // Toast & Copied State
   const [copiedItem, setCopiedItem] = useState(null);
@@ -210,29 +217,65 @@ export const JudgmentsPage = () => {
     setActiveIssueFilter(issueSlug);
   };
 
-  // 5. Drawer Opening (Fetches Full Reading Drawer from Cloudflare R2 via Spring Boot)
-  const handleOpenDrawer = async (authorityId) => {
+  // 5. Drawer Opening & Navigation (Fetches Full Reading Drawer from Cloudflare R2 via Spring Boot)
+  const loadAuthorityIntoDrawer = useCallback(async (authorityId, nextAnchor = null) => {
     if (!authorityId) return;
+    const reqId = ++drawerRequestRef.current;
+
     setDrawerOpen(true);
     setDrawerLoading(true);
     setDrawerData(null);
-    setActivePageIdx(0);
+    setActiveAuthorityId(authorityId);
+    setPendingAnchor(nextAnchor ? { ...nextAnchor } : null);
+    setDrawerTab('FULL_TEXT');
 
     try {
       const data = await getPublicAuthorityDrawer(authorityId);
+      if (reqId !== drawerRequestRef.current) return;
       setDrawerData(data);
-      // If R2 drawer has full text pages, start on FULL_TEXT tab; else IRAC
-      if (data?.fullTextPages && data.fullTextPages.length > 0) {
-        setDrawerTab('FULL_TEXT');
-      } else {
-        setDrawerTab('IRAC');
-      }
     } catch (err) {
+      if (reqId !== drawerRequestRef.current) return;
       console.error('Failed to load judgment authority drawer:', err);
       showToast('Could not load authority drawer from R2.');
     } finally {
-      setDrawerLoading(false);
+      if (reqId === drawerRequestRef.current) {
+        setDrawerLoading(false);
+      }
     }
+  }, []);
+
+  const handleOpenDrawer = (authorityId) => {
+    if (!authorityId) return;
+    setDrawerHistory([]);
+    loadAuthorityIntoDrawer(authorityId, null);
+  };
+
+  const handleOpenRelatedAuthority = (targetAuthorityId, nextAnchor = null) => {
+    if (!targetAuthorityId) return;
+    if (activeAuthorityId) {
+      setDrawerHistory((prev) => [...prev, activeAuthorityId]);
+    }
+    loadAuthorityIntoDrawer(targetAuthorityId, nextAnchor);
+  };
+
+  const handleJumpInCurrentJudgment = (nextAnchor = null) => {
+    setPendingAnchor(nextAnchor ? { ...nextAnchor } : null);
+    setDrawerTab('FULL_TEXT');
+  };
+
+  const handleDrawerBack = () => {
+    if (drawerHistory.length === 0) return;
+    const prevAuthorityId = drawerHistory[drawerHistory.length - 1];
+    setDrawerHistory((prev) => prev.slice(0, -1));
+    loadAuthorityIntoDrawer(prevAuthorityId, null);
+  };
+
+  const handleCloseDrawer = () => {
+    drawerRequestRef.current += 1;
+    setDrawerOpen(false);
+    setDrawerHistory([]);
+    setPendingAnchor(null);
+    setActiveAuthorityId(null);
   };
 
   // Copy helpers
@@ -581,11 +624,23 @@ export const JudgmentsPage = () => {
 
       {/* ─── SLIDE-OVER IN-APP JUDGMENT DRAWER (CLOUDFLARE R2 STREAMING) ─── */}
       {drawerOpen && (
-        <div className="in-app-drawer-backdrop" onClick={() => setDrawerOpen(false)}>
+        <div className="in-app-drawer-backdrop" onClick={handleCloseDrawer}>
           <div className="in-app-drawer-panel" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-header">
               <div className="drawer-title-meta">
-                <span className="drawer-badge">Cloudflare R2 In-App Authority Drawer</span>
+                <div className="drawer-header-top-controls">
+                  {drawerHistory.length > 0 && (
+                    <button
+                      type="button"
+                      className="drawer-back-btn"
+                      onClick={handleDrawerBack}
+                    >
+                      <ArrowLeft size={13} />
+                      <span>Back</span>
+                    </button>
+                  )}
+                  <span className="drawer-badge">Cloudflare R2 In-App Authority Drawer</span>
+                </div>
                 <h3>{drawerData?.caseTitle || 'Loading Judgment Authority...'}</h3>
                 <div className="drawer-cites-row">
                   {drawerData?.primaryCitation && (
@@ -600,7 +655,7 @@ export const JudgmentsPage = () => {
               </div>
               <button
                 className="btn-close-drawer"
-                onClick={() => setDrawerOpen(false)}
+                onClick={handleCloseDrawer}
                 aria-label="Close drawer"
               >
                 <X size={18} />
@@ -620,6 +675,14 @@ export const JudgmentsPage = () => {
               >
                 Structured IRAC Brief
               </button>
+              {activeAuthorityId && (
+                <button
+                  className={`drawer-tab-btn ${drawerTab === 'RELATED' ? 'active' : ''}`}
+                  onClick={() => setDrawerTab('RELATED')}
+                >
+                  Related
+                </button>
+              )}
             </div>
 
             <div className="drawer-body">
@@ -629,21 +692,18 @@ export const JudgmentsPage = () => {
                   <span>Streaming judgment pages from Cloudflare R2...</span>
                 </div>
               ) : drawerTab === 'FULL_TEXT' ? (
-                <div className="full-text-pages-view">
-                  {drawerData?.fullTextPages && drawerData.fullTextPages.length > 0 ? (
-                    drawerData.fullTextPages.map((page) => (
-                      <div key={page.pageNumber} className="drawer-page-sheet">
-                        <span className="sheet-page-num">Page {page.pageNumber} of {drawerData.fullTextPages.length}</span>
-                        <pre className="sheet-markdown">{page.pageMarkdown}</pre>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="drawer-loading">
-                      <FileText size={32} style={{ color: '#94a3b8' }} />
-                      <p>Full-text reading drawer is not available for this record.</p>
-                    </div>
-                  )}
-                </div>
+                <JudgmentFullTextPagesView
+                  fullTextPages={drawerData?.fullTextPages}
+                  pendingAnchor={pendingAnchor}
+                />
+              ) : drawerTab === 'RELATED' && activeAuthorityId ? (
+                <RelatedJudgmentsPanel
+                  authorityId={activeAuthorityId}
+                  currentAuthorityTitle={drawerData?.caseTitle}
+                  cacheRef={relatedCacheRef}
+                  onOpenAuthority={handleOpenRelatedAuthority}
+                  onJumpInCurrentJudgment={handleJumpInCurrentJudgment}
+                />
               ) : (
                 <div className="irac-content-view">
                   {drawerData?.iracBrief?.facts && (
@@ -719,7 +779,7 @@ export const JudgmentsPage = () => {
                 )}
               </div>
 
-              <button className="btn-modal-action-dark" onClick={() => setDrawerOpen(false)}>
+              <button className="btn-modal-action-dark" onClick={handleCloseDrawer}>
                 Close Drawer
               </button>
             </div>

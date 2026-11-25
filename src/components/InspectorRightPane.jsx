@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   FileText,
   Scale,
@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   Lock,
+  ArrowLeft,
   ArrowRight,
 } from 'lucide-react';
 import {
@@ -27,6 +28,9 @@ import {
   mutateArgumentCitation,
   saveAuthorityToMatter,
 } from '../services/workspaceApi';
+import { getPublicAuthorityDrawer } from '../services/judgmentApi';
+import RelatedJudgmentsPanel from './RelatedJudgmentsPanel';
+import JudgmentFullTextPagesView from './JudgmentFullTextPagesView';
 import '../styles/InspectorRightPane.css';
 
 export const InspectorRightPane = ({
@@ -54,7 +58,13 @@ export const InspectorRightPane = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [activeDrawerData, setActiveDrawerData] = useState(null);
-  const [drawerTab, setDrawerTab] = useState('IRAC'); // 'IRAC' | 'FULL_TEXT'
+  const [drawerTab, setDrawerTab] = useState('FULL_TEXT'); // 'FULL_TEXT' | 'IRAC' | 'RELATED'
+  const [activeAuthorityId, setActiveAuthorityId] = useState(null);
+  const [activeSourceType, setActiveSourceType] = useState('VERIFIED_CORPUS');
+  const [drawerHistory, setDrawerHistory] = useState([]);
+  const [pendingAnchor, setPendingAnchor] = useState(null);
+  const drawerRequestRef = useRef(0);
+  const relatedCacheRef = useRef(new Map());
 
   // Equivalent Citations Modal
   const [showEquivModal, setShowEquivModal] = useState(null);
@@ -105,19 +115,84 @@ export const InspectorRightPane = ({
   };
 
   // Menu Item 1: Open In-App Judgment Drawer
-  const handleOpenDrawer = async (authorityId) => {
+  const loadAuthorityIntoDrawer = useCallback(
+    async (authorityId, { anchor = null, sourceType = 'VERIFIED_CORPUS', useCorpusEndpoint = false } = {}) => {
+      if (!authorityId) return;
+      const reqId = ++drawerRequestRef.current;
+
+      setDrawerOpen(true);
+      setDrawerLoading(true);
+      setActiveDrawerData(null);
+      setActiveAuthorityId(authorityId);
+      setActiveSourceType(sourceType || 'VERIFIED_CORPUS');
+      setPendingAnchor(anchor ? { ...anchor } : null);
+      setDrawerTab('FULL_TEXT');
+
+      try {
+        const drawer = useCorpusEndpoint
+          ? await getPublicAuthorityDrawer(authorityId)
+          : await getAuthorityDrawer(workspaceId, authorityId);
+        if (reqId !== drawerRequestRef.current) return;
+        setActiveDrawerData(drawer);
+      } catch (err) {
+        if (reqId !== drawerRequestRef.current) return;
+        console.error('Failed to fetch drawer:', err);
+        showToast('Error loading judgment drawer: ' + err.message);
+      } finally {
+        if (reqId === drawerRequestRef.current) {
+          setDrawerLoading(false);
+        }
+      }
+    },
+    [workspaceId]
+  );
+
+  const handleOpenDrawer = (authorityId, sourceType = 'VERIFIED_CORPUS') => {
+    if (!authorityId) return;
     setOpenMenuAuthId(null);
-    setDrawerOpen(true);
-    setDrawerLoading(true);
-    try {
-      const drawer = await getAuthorityDrawer(workspaceId, authorityId);
-      setActiveDrawerData(drawer);
-    } catch (err) {
-      console.error('Failed to fetch drawer:', err);
-      showToast('Error loading judgment drawer: ' + err.message);
-    } finally {
-      setDrawerLoading(false);
+    setDrawerHistory([]);
+    loadAuthorityIntoDrawer(authorityId, {
+      anchor: null,
+      sourceType: sourceType || 'VERIFIED_CORPUS',
+      useCorpusEndpoint: false,
+    });
+  };
+
+  const handleOpenRelatedAuthority = (targetAuthorityId, nextAnchor = null) => {
+    if (!targetAuthorityId) return;
+    if (activeAuthorityId) {
+      setDrawerHistory((prev) => [...prev, activeAuthorityId]);
     }
+    loadAuthorityIntoDrawer(targetAuthorityId, {
+      anchor: nextAnchor,
+      sourceType: 'VERIFIED_CORPUS',
+      useCorpusEndpoint: true,
+    });
+  };
+
+  const handleJumpInCurrentJudgment = (nextAnchor = null) => {
+    setPendingAnchor(nextAnchor ? { ...nextAnchor } : null);
+    setDrawerTab('FULL_TEXT');
+  };
+
+  const handleDrawerBack = () => {
+    if (drawerHistory.length === 0) return;
+    const prevAuthorityId = drawerHistory[drawerHistory.length - 1];
+    setDrawerHistory((prev) => prev.slice(0, -1));
+    loadAuthorityIntoDrawer(prevAuthorityId, {
+      anchor: null,
+      sourceType: 'VERIFIED_CORPUS',
+      useCorpusEndpoint: true,
+    });
+  };
+
+  const handleCloseDrawer = () => {
+    drawerRequestRef.current += 1;
+    setDrawerOpen(false);
+    setDrawerHistory([]);
+    setPendingAnchor(null);
+    setActiveAuthorityId(null);
+    setActiveSourceType('VERIFIED_CORPUS');
   };
 
   // Menu Item 2: Copy Citation
@@ -385,7 +460,7 @@ export const InspectorRightPane = ({
                       <div className="citation-context-menu">
                         <button
                           className="context-menu-item"
-                          onClick={() => handleOpenDrawer(auth.authorityId)}
+                          onClick={() => handleOpenDrawer(auth.authorityId, auth.sourceType)}
                         >
                           <BookOpen size={13} />
                           <span>1. Open full judgment (In-App)</span>
@@ -539,32 +614,52 @@ export const InspectorRightPane = ({
 
       {/* ─── SLIDE-OVER IN-APP JUDGMENT DRAWER (MENU ITEM 1) ─── */}
       {drawerOpen && (
-        <div className="in-app-drawer-backdrop" onClick={() => setDrawerOpen(false)}>
+        <div className="in-app-drawer-backdrop" onClick={handleCloseDrawer}>
           <div className="in-app-drawer-panel" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-header">
               <div className="drawer-title-meta">
-                <span className="drawer-badge">In-App Authority Drawer (Zero IndianKanoon Redirect)</span>
+                <div className="drawer-header-top-controls">
+                  {drawerHistory.length > 0 && (
+                    <button
+                      type="button"
+                      className="drawer-back-btn"
+                      onClick={handleDrawerBack}
+                    >
+                      <ArrowLeft size={13} />
+                      <span>Back</span>
+                    </button>
+                  )}
+                  <span className="drawer-badge">In-App Authority Drawer (Zero IndianKanoon Redirect)</span>
+                </div>
                 <h3>{activeDrawerData?.caseTitle || 'Loading Judgment Authority...'}</h3>
                 <span className="drawer-cite">{activeDrawerData?.primaryCitation}</span>
               </div>
-              <button className="btn-close-drawer" onClick={() => setDrawerOpen(false)}>
+              <button className="btn-close-drawer" onClick={handleCloseDrawer}>
                 <X size={18} />
               </button>
             </div>
 
             <div className="drawer-tabs">
               <button
+                className={`drawer-tab-btn ${drawerTab === 'FULL_TEXT' ? 'active' : ''}`}
+                onClick={() => setDrawerTab('FULL_TEXT')}
+              >
+                In-App Full Text ({activeDrawerData?.fullTextPages?.length || 0} Pages)
+              </button>
+              <button
                 className={`drawer-tab-btn ${drawerTab === 'IRAC' ? 'active' : ''}`}
                 onClick={() => setDrawerTab('IRAC')}
               >
                 Structured IRAC Brief
               </button>
-              <button
-                className={`drawer-tab-btn ${drawerTab === 'FULL_TEXT' ? 'active' : ''}`}
-                onClick={() => setDrawerTab('FULL_TEXT')}
-              >
-                In-App Full Text ({activeDrawerData?.fullTextPages?.length || 2} Pages)
-              </button>
+              {activeSourceType !== 'WORKSPACE_UPLOADED_JUDGMENT' && activeAuthorityId && (
+                <button
+                  className={`drawer-tab-btn ${drawerTab === 'RELATED' ? 'active' : ''}`}
+                  onClick={() => setDrawerTab('RELATED')}
+                >
+                  Related
+                </button>
+              )}
             </div>
 
             <div className="drawer-body">
@@ -608,15 +703,23 @@ export const InspectorRightPane = ({
                     <p>{activeDrawerData?.iracBrief?.finalOrderHeld}</p>
                   </div>
                 </div>
+              ) : drawerTab === 'RELATED' &&
+                activeSourceType !== 'WORKSPACE_UPLOADED_JUDGMENT' &&
+                activeAuthorityId ? (
+                <RelatedJudgmentsPanel
+                  authorityId={activeAuthorityId}
+                  currentAuthorityTitle={activeDrawerData?.caseTitle}
+                  cacheRef={relatedCacheRef}
+                  onOpenAuthority={handleOpenRelatedAuthority}
+                  onJumpInCurrentJudgment={handleJumpInCurrentJudgment}
+                  onSaveToMatter={(item) => handleSaveToMatter(item.authorityId)}
+                  onUseInDraft={(item) => handleUseInDraft(item.authorityId)}
+                />
               ) : (
-                <div className="full-text-pages-view">
-                  {activeDrawerData?.fullTextPages?.map((page) => (
-                    <div key={page.pageNumber} className="drawer-page-sheet">
-                      <span className="sheet-page-num">Page {page.pageNumber}</span>
-                      <pre className="sheet-markdown">{page.pageMarkdown}</pre>
-                    </div>
-                  ))}
-                </div>
+                <JudgmentFullTextPagesView
+                  fullTextPages={activeDrawerData?.fullTextPages}
+                  pendingAnchor={pendingAnchor}
+                />
               )}
             </div>
           </div>
