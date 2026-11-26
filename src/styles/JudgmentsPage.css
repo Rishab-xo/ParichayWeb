@@ -1894,5 +1894,62 @@
   margin: 0;
 }
 
+/* ─── SEARCH ERROR BANNER (JLIB-UI-001) ─── */
+.search-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  border-radius: 10px;
+  color: #881337;
+}
+
+.search-error-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.search-error-icon {
+  color: #be123c;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.search-error-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #881337;
+}
+
+.search-error-msg {
+  font-size: 0.79rem;
+  color: #9f1239;
+  margin-top: 2px;
+}
+
+.search-error-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid #fda4af;
+  background: #ffffff;
+  color: #be123c;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+
+.search-error-retry-btn:hover {
+  background: #ffe4e6;
+}
+
 
 

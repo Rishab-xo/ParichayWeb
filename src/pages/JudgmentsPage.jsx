@@ -19,6 +19,7 @@ import {
   Calendar,
   ExternalLink,
   Info,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   getJudgmentTopics,
@@ -77,10 +78,12 @@ export const JudgmentsPage = () => {
   const [activeIssueFilter, setActiveIssueFilter] = useState(() => searchParams.get('issue') || 'all');
   const [topicDetail, setTopicDetail] = useState(null);
 
-  // Search State
-  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
-  const [searchResults, setSearchResults] = useState(null);
-  const [isSearching, setIsSearching] = useState(false);
+  // Search State (immediate input vs debounced API trigger)
+  const [searchInput, setSearchInput] = useState(() => searchParams.get('q') || '');
+  const [debouncedQuery, setDebouncedQuery] = useState(() => searchParams.get('q') || '');
+  const debounceTimerRef = useRef(null);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef(null);
 
   // Precedents Data State
   const [precedents, setPrecedents] = useState([]);
@@ -127,10 +130,26 @@ export const JudgmentsPage = () => {
     };
   }, []);
 
+  const cancelPendingDebounce = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
   // 2. Fetch Precedents from Database Metadata based on Court / Domain / Topic / Query
   const fetchPrecedentsList = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const reqId = ++requestSeqRef.current;
+
     setLoading(true);
     setError(null);
+    const trimmedQuery = debouncedQuery.trim();
+
     try {
       // If a topic is selected, fetch topic detail with its issue pills
       if (activeTopicSlug) {
@@ -138,54 +157,99 @@ export const JudgmentsPage = () => {
           const tDetail = await getTopicDetail(activeTopicSlug, {
             issue: activeIssueFilter !== 'all' ? activeIssueFilter : '',
             court: selectedCourt,
-            q: searchQuery.trim(),
+            q: trimmedQuery,
             limit: 30,
+            signal: controller.signal,
           });
+          if (reqId !== requestSeqRef.current || controller.signal.aborted) {
+            return;
+          }
           setTopicDetail(tDetail);
           if (tDetail?.judgments) {
             setPrecedents(tDetail.judgments);
             setTotalMatches(tDetail.judgments.length);
-            setLoading(false);
             return;
           }
         } catch (tErr) {
+          if (tErr?.name === 'AbortError' || controller.signal.aborted) {
+            throw tErr;
+          }
           console.warn('Topic detail fetch notice:', tErr);
         }
       }
 
       // Default: Search over the full index (supports Court, Domain, Query)
       const resp = await searchJudgments({
-        q: searchQuery.trim(),
+        q: trimmedQuery,
         court: selectedCourt,
         domain: selectedDomain !== 'ALL' ? selectedDomain : '',
         topic: activeTopicSlug || '',
         issue: activeIssueFilter !== 'all' ? activeIssueFilter : '',
         limit: 30,
+        signal: controller.signal,
       });
+
+      if (reqId !== requestSeqRef.current || controller.signal.aborted) {
+        return;
+      }
 
       setPrecedents(resp?.results || []);
       setTotalMatches(resp?.totalResults || resp?.results?.length || 0);
     } catch (err) {
+      if (err?.name === 'AbortError' || reqId !== requestSeqRef.current) {
+        return;
+      }
       console.error('Error fetching precedents:', err);
       setError(err.message || 'Could not load precedents.');
       setPrecedents([]);
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [selectedCourt, selectedDomain, activeTopicSlug, activeIssueFilter, searchQuery]);
+  }, [selectedCourt, selectedDomain, activeTopicSlug, activeIssueFilter, debouncedQuery]);
 
   useEffect(() => {
     fetchPrecedentsList();
   }, [fetchPrecedentsList]);
 
-  // 3. Debounced Search Handler
+  useEffect(() => {
+    return () => {
+      cancelPendingDebounce();
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [cancelPendingDebounce]);
+
+  // 3. Debounced Search Handler (280ms)
   const handleSearchChange = (e) => {
     const val = e.target.value;
-    setSearchQuery(val);
+    setSearchInput(val);
+    cancelPendingDebounce();
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      setDebouncedQuery(val);
+    }, 280);
+  };
+
+  const handleSearchKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      cancelPendingDebounce();
+      setDebouncedQuery(searchInput);
+    }
+  };
+
+  const handleClearQueryOnly = () => {
+    cancelPendingDebounce();
+    setSearchInput('');
+    setDebouncedQuery('');
   };
 
   const handleClearSearch = () => {
-    setSearchQuery('');
+    cancelPendingDebounce();
+    setSearchInput('');
+    setDebouncedQuery('');
     setActiveTopicSlug('');
     setActiveIssueFilter('all');
     setSelectedDomain('ALL');
@@ -193,18 +257,24 @@ export const JudgmentsPage = () => {
 
   // 4. Jurisdiction & Domain Selection Handlers
   const handleSelectCourt = (courtCode) => {
+    cancelPendingDebounce();
+    setDebouncedQuery(searchInput);
     setSelectedCourt(courtCode);
     setActiveTopicSlug('');
     setActiveIssueFilter('all');
   };
 
   const handleSelectDomain = (domainId) => {
+    cancelPendingDebounce();
+    setDebouncedQuery(searchInput);
     setSelectedDomain(domainId);
     setActiveTopicSlug('');
     setActiveIssueFilter('all');
   };
 
   const handleSelectTopic = (slug) => {
+    cancelPendingDebounce();
+    setDebouncedQuery(searchInput);
     if (activeTopicSlug === slug) {
       setActiveTopicSlug('');
     } else {
@@ -214,6 +284,8 @@ export const JudgmentsPage = () => {
   };
 
   const handleSelectIssue = (issueSlug) => {
+    cancelPendingDebounce();
+    setDebouncedQuery(searchInput);
     setActiveIssueFilter(issueSlug);
   };
 
@@ -385,13 +457,14 @@ export const JudgmentsPage = () => {
               type="text"
               className="topic-search-input"
               placeholder={`Search ${activeCourtObj.shortName} by case title, section (e.g. 439 CrPC, 138 NI Act, Art. 21) or keyword...`}
-              value={searchQuery}
+              value={searchInput}
               onChange={handleSearchChange}
+              onKeyDown={handleSearchKeyDown}
             />
-            {searchQuery && (
+            {searchInput && (
               <button
                 className="btn-clear-search"
-                onClick={() => setSearchQuery('')}
+                onClick={handleClearQueryOnly}
                 title="Clear query"
               >
                 <X size={14} />
@@ -424,7 +497,11 @@ export const JudgmentsPage = () => {
           <div className="topic-tabs-bar" style={{ marginBottom: '20px' }}>
             <button
               className={`topic-tab-pill ${!activeTopicSlug ? 'active' : ''}`}
-              onClick={() => setActiveTopicSlug('')}
+              onClick={() => {
+                cancelPendingDebounce();
+                setDebouncedQuery(searchInput);
+                setActiveTopicSlug('');
+              }}
             >
               <span>All {activeDomainObj.label} Topics</span>
             </button>
@@ -503,7 +580,7 @@ export const JudgmentsPage = () => {
           <section className="topic-section">
             <div className="section-header-block">
               <h2 className="topic-section-caption">
-                {searchQuery ? 'SEARCH RESULTS' : 'LEADING PRECEDENTS & AUTHORITIES'}
+                {debouncedQuery.trim() ? 'SEARCH RESULTS' : 'LEADING PRECEDENTS & AUTHORITIES'}
               </h2>
               <p className="section-sub-text">
                 Ranked by citation network hierarchy, bench strength, and substantive legal ratio.
@@ -514,6 +591,24 @@ export const JudgmentsPage = () => {
               <div className="drawer-loading">
                 <RefreshCw className="animate-spin" size={24} />
                 <span>Loading verified precedents from Neon PostgreSQL...</span>
+              </div>
+            ) : error ? (
+              <div className="search-error-banner" role="alert">
+                <div className="search-error-content">
+                  <AlertTriangle size={18} className="search-error-icon" />
+                  <div>
+                    <div className="search-error-title">Could not load precedents</div>
+                    <div className="search-error-msg">{error}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="search-error-retry-btn"
+                  onClick={fetchPrecedentsList}
+                >
+                  <RefreshCw size={13} />
+                  <span>Retry</span>
+                </button>
               </div>
             ) : precedents.length === 0 ? (
               <div

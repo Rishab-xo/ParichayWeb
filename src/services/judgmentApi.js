@@ -48,7 +48,7 @@ export async function getJudgmentTopics() {
  * GET /api/v1.0/judgments/topics/{topicSlug}
  * Returns topic metadata, live issue pill counts, and ranked precedent cards.
  */
-export async function getTopicDetail(topicSlug, { issue = '', court = '', q = '', limit = 25 } = {}) {
+export async function getTopicDetail(topicSlug, { issue = '', court = '', q = '', limit = 25, signal } = {}) {
     const params = new URLSearchParams();
     if (issue && issue !== 'all') params.append('issue', issue);
     if (court) params.append('court', court);
@@ -56,14 +56,14 @@ export async function getTopicDetail(topicSlug, { issue = '', court = '', q = ''
     if (limit) params.append('limit', String(limit));
 
     const qs = params.toString() ? `?${params.toString()}` : '';
-    return fetchJson(`/judgments/topics/${encodeURIComponent(topicSlug)}${qs}`);
+    return fetchJson(`/judgments/topics/${encodeURIComponent(topicSlug)}${qs}`, signal ? { signal } : {});
 }
 
 /**
  * GET /api/v1.0/judgments/search
  * Smart hybrid search over 35,415 Supreme Court cases using weighted tsvector & statutory twin tuples.
  */
-export async function searchJudgments({ q = '', domain = '', court = '', topic = '', issue = '', limit = 25 } = {}) {
+export async function searchJudgments({ q = '', domain = '', court = '', topic = '', issue = '', limit = 25, signal } = {}) {
     const params = new URLSearchParams();
     if (q) params.append('q', q);
     if (domain) params.append('domain', domain);
@@ -73,7 +73,7 @@ export async function searchJudgments({ q = '', domain = '', court = '', topic =
     if (limit) params.append('limit', String(limit));
 
     const qs = params.toString() ? `?${params.toString()}` : '';
-    return fetchJson(`/judgments/search${qs}`);
+    return fetchJson(`/judgments/search${qs}`, signal ? { signal } : {});
 }
 
 /**
