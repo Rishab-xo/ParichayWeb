@@ -55,7 +55,21 @@ assert.ok(crossPageHit, 'Should fall back to 48-char prefix match');
 assert.equal(crossPageHit.pageNumber, 2);
 assert.equal(crossPageHit.matchedBy, 'ANCHOR');
 
-// 4. ParaRef fallback when anchorQuote is missing or unmatched
+// 4. ParaRef fallback highlights a readable passage (> 25 chars), not just a 4-char marker
+const numberedParaPages = [
+  {
+    pageNumber: 137,
+    pageMarkdown:
+      '78. The High Court should ordinarily consider all statutory factors before refusing pre-arrest bail.\n\n' +
+      '79. Another unrelated paragraph starts here.\n',
+  },
+  {
+    pageNumber: 140,
+    pageMarkdown:
+      'Certain decisions (including K.L. Verma,Nirmal Jeet Kaur) which state that such restrictive conditions apply must be read accordingly.\n',
+  },
+];
+
 const paraHit = locateAnchorInPages(
   samplePages,
   'quote not present anywhere in document',
@@ -64,9 +78,33 @@ const paraHit = locateAnchorInPages(
 assert.ok(paraHit, 'Should fall back to paraRef');
 assert.equal(paraHit.pageNumber, 2);
 assert.equal(paraHit.matchedBy, 'PARA_REF');
+assert.ok(paraHit.endOffset - paraHit.startOffset > 25, 'PARA_REF span should cover readable passage');
 
-// 5. No match -> null
+const numberedParaHit = locateAnchorInPages(
+  numberedParaPages,
+  'quote not present anywhere in document',
+  'Para 78(j)'
+);
+assert.ok(numberedParaHit, 'Should match numbered paragraph fallback');
+assert.equal(numberedParaHit.pageNumber, 137);
+assert.equal(numberedParaHit.matchedBy, 'PARA_REF');
+assert.ok(
+  numberedParaHit.endOffset - numberedParaHit.startOffset > 25,
+  'Numbered PARA_REF span should expand past bare "78. " marker'
+);
+
+// 5. Parenthetical multi-case quote matches true Page 140 via 28-char ANCHOR fallback (not early Page 137 PARA_REF)
+const multiCaseHit = locateAnchorInPages(
+  numberedParaPages,
+  'including K.L. Verma) which state that such restrictive conditions',
+  'Para 78(j)'
+);
+assert.ok(multiCaseHit, 'Should match parenthetical multi-case edit via shorter ANCHOR window');
+assert.equal(multiCaseHit.pageNumber, 140);
+assert.equal(multiCaseHit.matchedBy, 'ANCHOR');
+
+// 6. No match -> null
 const noHit = locateAnchorInPages(samplePages, 'completely nonexistent text', 'Para 999');
 assert.equal(noHit, null);
 
-console.log('drawerAnchorLocator tests passed (5/5).');
+console.log('drawerAnchorLocator tests passed (7/7).');

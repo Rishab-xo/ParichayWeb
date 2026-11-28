@@ -58,6 +58,24 @@ function getOrCreateCacheBucket(cacheMap, authorityId) {
   return bucket;
 }
 
+function dedupeByAuthorityId(existingItems, incomingItems) {
+  const seen = new Set();
+  const result = [];
+  for (const list of [existingItems, incomingItems]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const id = item?.authorityId;
+      if (!id) {
+        result.push(item);
+      } else if (!seen.has(id)) {
+        seen.add(id);
+        result.push(item);
+      }
+    }
+  }
+  return result;
+}
+
 function initBucketFromSummary(summaryData) {
   const citedByItems = Array.isArray(summaryData?.citedBy) ? summaryData.citedBy : [];
   const reliesOnItems = Array.isArray(summaryData?.reliesOn) ? summaryData.reliesOn : [];
@@ -77,6 +95,7 @@ function initBucketFromSummary(summaryData) {
       hasMore: reliesOnItems.length < reliesTotal,
     },
     citedByNegative: null,
+    reliesOnNegative: null,
   };
 }
 
@@ -97,11 +116,14 @@ export const RelatedJudgmentsPanel = ({
   const effectiveCacheRef = cacheRef || internalCacheRef;
   const requestIdRef = useRef(0);
   const pageReqIdRef = useRef(0);
+  const lastPageActionRef = useRef(null);
 
   const [subTab, setSubTab] = useState('CITED_BY'); // 'CITED_BY' | 'RELIES_ON' | 'SIMILAR'
   const [citedFilter, setCitedFilter] = useState('ALL'); // 'ALL' | 'NEGATIVE'
+  const [reliesOnFilter, setReliesOnFilter] = useState('ALL'); // 'ALL' | 'NEGATIVE'
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [pageError, setPageError] = useState(null);
   const [filterLoading, setFilterLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [bucketSnapshot, setBucketSnapshot] = useState(null);
@@ -118,6 +140,7 @@ export const RelatedJudgmentsPanel = ({
       if (!forceRefresh && cacheMap.has(authorityId)) {
         setBucketSnapshot({ ...cacheMap.get(authorityId) });
         setError(null);
+        setPageError(null);
         setLoading(false);
         return;
       }
@@ -125,6 +148,7 @@ export const RelatedJudgmentsPanel = ({
       const reqId = ++requestIdRef.current;
       setLoading(true);
       setError(null);
+      setPageError(null);
 
       try {
         const resp = await getRelatedJudgments(authorityId, 15);
@@ -149,31 +173,56 @@ export const RelatedJudgmentsPanel = ({
   );
 
   useEffect(() => {
+    pageReqIdRef.current += 1;
+    lastPageActionRef.current = null;
     setSubTab('CITED_BY');
     setCitedFilter('ALL');
+    setReliesOnFilter('ALL');
     setFilterLoading(false);
     setLoadingMore(false);
+    setPageError(null);
     loadSummary(false);
   }, [authorityId, loadSummary]);
 
-  const handleToggleCitedFilter = async (nextFilter) => {
-    setCitedFilter(nextFilter);
+  const handleSwitchSubTab = (nextTab) => {
+    if (nextTab === subTab) {
+      return;
+    }
+    pageReqIdRef.current += 1;
+    lastPageActionRef.current = null;
+    setFilterLoading(false);
+    setLoadingMore(false);
+    setPageError(null);
+    setSubTab(nextTab);
+  };
+
+  const handleToggleTreatmentFilter = async (direction, nextFilter) => {
+    const isCitedBy = direction === 'CITED_BY';
+    const setFilter = isCitedBy ? setCitedFilter : setReliesOnFilter;
+    const negBucketKey = isCitedBy ? 'citedByNegative' : 'reliesOnNegative';
+
+    const reqId = ++pageReqIdRef.current;
+    lastPageActionRef.current = null;
+    setFilter(nextFilter);
+    setPageError(null);
+
     if (nextFilter !== 'NEGATIVE' || !authorityId) {
+      setFilterLoading(false);
       return;
     }
 
     const cacheMap = effectiveCacheRef.current;
     const bucket = getOrCreateCacheBucket(cacheMap, authorityId);
-    if (bucket.citedByNegative) {
+    if (bucket[negBucketKey]) {
+      setFilterLoading(false);
       setBucketSnapshot({ ...bucket });
       return;
     }
 
-    const reqId = ++pageReqIdRef.current;
     setFilterLoading(true);
     try {
       const pageResp = await getRelatedCitationsPage(authorityId, {
-        direction: 'CITED_BY',
+        direction,
         treatment: 'NEGATIVE',
         offset: 0,
         limit: PAGE_SIZE,
@@ -181,11 +230,12 @@ export const RelatedJudgmentsPanel = ({
       if (reqId !== pageReqIdRef.current) {
         return;
       }
+      const items = dedupeByAuthorityId([], pageResp?.items || []);
       const nextBucket = {
         ...getOrCreateCacheBucket(cacheMap, authorityId),
-        citedByNegative: {
-          items: pageResp?.items || [],
-          totalCount: pageResp?.totalCount ?? (pageResp?.items?.length || 0),
+        [negBucketKey]: {
+          items,
+          totalCount: pageResp?.totalCount ?? items.length,
           hasMore: Boolean(pageResp?.hasMore),
         },
       };
@@ -193,7 +243,8 @@ export const RelatedJudgmentsPanel = ({
       setBucketSnapshot(nextBucket);
     } catch (err) {
       if (reqId === pageReqIdRef.current) {
-        setError(err?.message || 'Could not load filtered negative citations.');
+        lastPageActionRef.current = { type: 'FILTER', direction, nextFilter };
+        setPageError(err?.message || 'Could not load filtered negative citations.');
       }
     } finally {
       if (reqId === pageReqIdRef.current) {
@@ -208,18 +259,22 @@ export const RelatedJudgmentsPanel = ({
     }
 
     const isCitedBy = subTab === 'CITED_BY';
-    const isNegative = isCitedBy && citedFilter === 'NEGATIVE';
+    const isNegative = (isCitedBy ? citedFilter : reliesOnFilter) === 'NEGATIVE';
     const bucketKey = isCitedBy
       ? isNegative
         ? 'citedByNegative'
         : 'citedByAll'
-      : 'reliesOnAll';
+      : isNegative
+        ? 'reliesOnNegative'
+        : 'reliesOnAll';
     const currentSlice = bucketSnapshot[bucketKey];
     if (!currentSlice) {
       return;
     }
 
     const reqId = ++pageReqIdRef.current;
+    lastPageActionRef.current = null;
+    setPageError(null);
     setLoadingMore(true);
     try {
       const pageResp = await getRelatedCitationsPage(authorityId, {
@@ -233,7 +288,7 @@ export const RelatedJudgmentsPanel = ({
       }
 
       const incoming = Array.isArray(pageResp?.items) ? pageResp.items : [];
-      const merged = [...currentSlice.items, ...incoming];
+      const merged = dedupeByAuthorityId(currentSlice.items, incoming);
       const totalCount = pageResp?.totalCount ?? currentSlice.totalCount;
       const cacheMap = effectiveCacheRef.current;
       const nextBucket = {
@@ -248,13 +303,27 @@ export const RelatedJudgmentsPanel = ({
       setBucketSnapshot(nextBucket);
     } catch (err) {
       if (reqId === pageReqIdRef.current) {
-        setError(err?.message || 'Could not load more citations.');
+        lastPageActionRef.current = { type: 'LOAD_MORE' };
+        setPageError(err?.message || 'Could not load more citations.');
       }
     } finally {
       if (reqId === pageReqIdRef.current) {
         setLoadingMore(false);
       }
     }
+  };
+
+  const handleRetryPageError = () => {
+    const failed = lastPageActionRef.current;
+    if (failed?.type === 'FILTER') {
+      handleToggleTreatmentFilter(failed.direction, failed.nextFilter);
+      return;
+    }
+    if (failed?.type === 'LOAD_MORE') {
+      handleLoadMore();
+      return;
+    }
+    setPageError(null);
   };
 
   if (loading) {
@@ -292,6 +361,7 @@ export const RelatedJudgmentsPanel = ({
   const citedByCount = summary.citedByCount ?? 0;
   const reliesOnCount = summary.reliesOnCount ?? 0;
   const negativeTreatmentCount = summary.negativeTreatmentCount ?? 0;
+  const reliesOnNegativeCount = summary.reliesOnNegativeCount ?? 0;
   const similarCases = Array.isArray(summary.similarCases) ? summary.similarCases : [];
 
   const activeSlice =
@@ -300,14 +370,26 @@ export const RelatedJudgmentsPanel = ({
         ? bucketSnapshot.citedByNegative || { items: [], totalCount: negativeTreatmentCount, hasMore: false }
         : bucketSnapshot.citedByAll
       : subTab === 'RELIES_ON'
-        ? bucketSnapshot.reliesOnAll
+        ? reliesOnFilter === 'NEGATIVE'
+          ? bucketSnapshot.reliesOnNegative || { items: [], totalCount: reliesOnNegativeCount, hasMore: false }
+          : bucketSnapshot.reliesOnAll
         : { items: similarCases, totalCount: similarCases.length, hasMore: false };
 
   const visibleItems = activeSlice?.items || [];
   const hasMore = Boolean(activeSlice?.hasMore) && visibleItems.length < (activeSlice?.totalCount || 0);
 
+  const showFilterBar =
+    (subTab === 'CITED_BY' && negativeTreatmentCount > 0) ||
+    (subTab === 'RELIES_ON' && reliesOnNegativeCount > 0);
+  const activeFilterValue = subTab === 'CITED_BY' ? citedFilter : reliesOnFilter;
+  const activeFilterAllCount = subTab === 'CITED_BY' ? citedByCount : reliesOnCount;
+  const activeFilterNegCount = subTab === 'CITED_BY' ? negativeTreatmentCount : reliesOnNegativeCount;
+
   const renderEmptyState = () => {
-    if (subTab === 'CITED_BY' && citedFilter === 'NEGATIVE') {
+    if (
+      (subTab === 'CITED_BY' && citedFilter === 'NEGATIVE') ||
+      (subTab === 'RELIES_ON' && reliesOnFilter === 'NEGATIVE')
+    ) {
       return 'No overruling, per incuriam, or distinguished treatments recorded in the SC Corpus.';
     }
     if (subTab === 'CITED_BY') {
@@ -332,7 +414,7 @@ export const RelatedJudgmentsPanel = ({
             role="tab"
             aria-selected={subTab === 'CITED_BY'}
             className={`related-subtab-btn ${subTab === 'CITED_BY' ? 'active' : ''}`}
-            onClick={() => setSubTab('CITED_BY')}
+            onClick={() => handleSwitchSubTab('CITED_BY')}
           >
             Cited By ({citedByCount})
           </button>
@@ -341,7 +423,7 @@ export const RelatedJudgmentsPanel = ({
             role="tab"
             aria-selected={subTab === 'RELIES_ON'}
             className={`related-subtab-btn ${subTab === 'RELIES_ON' ? 'active' : ''}`}
-            onClick={() => setSubTab('RELIES_ON')}
+            onClick={() => handleSwitchSubTab('RELIES_ON')}
           >
             Relies On ({reliesOnCount})
           </button>
@@ -350,7 +432,7 @@ export const RelatedJudgmentsPanel = ({
             role="tab"
             aria-selected={subTab === 'SIMILAR'}
             className={`related-subtab-btn ${subTab === 'SIMILAR' ? 'active' : ''}`}
-            onClick={() => setSubTab('SIMILAR')}
+            onClick={() => handleSwitchSubTab('SIMILAR')}
           >
             Similar Cases ({similarCases.length})
           </button>
@@ -364,22 +446,36 @@ export const RelatedJudgmentsPanel = ({
         </span>
       </div>
 
-      {/* ─── NEGATIVE / DISTINGUISHED FILTER INSIDE CITED BY ─── */}
-      {subTab === 'CITED_BY' && negativeTreatmentCount > 0 && (
+      {/* ─── NEGATIVE / DISTINGUISHED FILTER INSIDE CITED BY & RELIES ON ─── */}
+      {showFilterBar && (
         <div className="related-filter-bar">
           <button
             type="button"
-            className={`related-filter-pill ${citedFilter === 'ALL' ? 'active' : ''}`}
-            onClick={() => handleToggleCitedFilter('ALL')}
+            className={`related-filter-pill ${activeFilterValue === 'ALL' ? 'active' : ''}`}
+            onClick={() => handleToggleTreatmentFilter(subTab, 'ALL')}
           >
-            All ({citedByCount})
+            All ({activeFilterAllCount})
           </button>
           <button
             type="button"
-            className={`related-filter-pill ${citedFilter === 'NEGATIVE' ? 'active negative' : ''}`}
-            onClick={() => handleToggleCitedFilter('NEGATIVE')}
+            className={`related-filter-pill ${activeFilterValue === 'NEGATIVE' ? 'active negative' : ''}`}
+            onClick={() => handleToggleTreatmentFilter(subTab, 'NEGATIVE')}
           >
-            Negative &amp; Distinguished ({negativeTreatmentCount})
+            Negative &amp; Distinguished ({activeFilterNegCount})
+          </button>
+        </div>
+      )}
+
+      {pageError && (
+        <div className="related-inline-error" role="alert">
+          <span>{pageError}</span>
+          <button
+            type="button"
+            className="btn-modal-action-subtle"
+            onClick={handleRetryPageError}
+          >
+            <RefreshCw size={12} />
+            <span>Retry</span>
           </button>
         </div>
       )}

@@ -25,10 +25,7 @@ import {
   getJudgmentTopics,
   getTopicDetail,
   searchJudgments,
-  getPublicAuthorityDrawer,
 } from '../services/judgmentApi';
-import RelatedJudgmentsPanel from '../components/RelatedJudgmentsPanel';
-import JudgmentFullTextPagesView from '../components/JudgmentFullTextPagesView';
 import '../styles/JudgmentsPage.css';
 
 // ─── EXTENSIBLE COURT REGISTRY ───
@@ -91,20 +88,20 @@ export const JudgmentsPage = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Slide-over Drawer State (R2 / Neon Reader)
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerLoading, setDrawerLoading] = useState(false);
-  const [drawerData, setDrawerData] = useState(null);
-  const [drawerTab, setDrawerTab] = useState('FULL_TEXT'); // 'FULL_TEXT' | 'IRAC' | 'RELATED'
-  const [activeAuthorityId, setActiveAuthorityId] = useState(null);
-  const [drawerHistory, setDrawerHistory] = useState([]);
-  const [pendingAnchor, setPendingAnchor] = useState(null);
-  const drawerRequestRef = useRef(0);
-  const relatedCacheRef = useRef(new Map());
-
   // Toast & Copied State
   const [copiedItem, setCopiedItem] = useState(null);
   const [toastMsg, setToastMsg] = useState(null);
+
+  // Sync URL query params so "Back to Judgments Library" from JudgmentReaderPage restores exact search state
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (selectedCourt && selectedCourt !== 'SC') next.set('court', selectedCourt);
+    if (selectedDomain && selectedDomain !== 'ALL') next.set('domain', selectedDomain);
+    if (activeTopicSlug) next.set('topic', activeTopicSlug);
+    if (activeIssueFilter && activeIssueFilter !== 'all') next.set('issue', activeIssueFilter);
+    if (debouncedQuery.trim()) next.set('q', debouncedQuery.trim());
+    setSearchParams(next, { replace: true });
+  }, [selectedCourt, selectedDomain, activeTopicSlug, activeIssueFilter, debouncedQuery, setSearchParams]);
 
   const showToast = (msg, duration = 3000) => {
     setToastMsg(msg);
@@ -289,65 +286,13 @@ export const JudgmentsPage = () => {
     setActiveIssueFilter(issueSlug);
   };
 
-  // 5. Drawer Opening & Navigation (Fetches Full Reading Drawer from Cloudflare R2 via Spring Boot)
-  const loadAuthorityIntoDrawer = useCallback(async (authorityId, nextAnchor = null) => {
-    if (!authorityId) return;
-    const reqId = ++drawerRequestRef.current;
-
-    setDrawerOpen(true);
-    setDrawerLoading(true);
-    setDrawerData(null);
-    setActiveAuthorityId(authorityId);
-    setPendingAnchor(nextAnchor ? { ...nextAnchor } : null);
-    setDrawerTab('FULL_TEXT');
-
-    try {
-      const data = await getPublicAuthorityDrawer(authorityId);
-      if (reqId !== drawerRequestRef.current) return;
-      setDrawerData(data);
-    } catch (err) {
-      if (reqId !== drawerRequestRef.current) return;
-      console.error('Failed to load judgment authority drawer:', err);
-      showToast('Could not load authority drawer from R2.');
-    } finally {
-      if (reqId === drawerRequestRef.current) {
-        setDrawerLoading(false);
-      }
-    }
-  }, []);
-
+  // 5. Open Full-Page Judgment Reader (/judgments/:authorityId)
   const handleOpenDrawer = (authorityId) => {
     if (!authorityId) return;
-    setDrawerHistory([]);
-    loadAuthorityIntoDrawer(authorityId, null);
-  };
-
-  const handleOpenRelatedAuthority = (targetAuthorityId, nextAnchor = null) => {
-    if (!targetAuthorityId) return;
-    if (activeAuthorityId) {
-      setDrawerHistory((prev) => [...prev, activeAuthorityId]);
-    }
-    loadAuthorityIntoDrawer(targetAuthorityId, nextAnchor);
-  };
-
-  const handleJumpInCurrentJudgment = (nextAnchor = null) => {
-    setPendingAnchor(nextAnchor ? { ...nextAnchor } : null);
-    setDrawerTab('FULL_TEXT');
-  };
-
-  const handleDrawerBack = () => {
-    if (drawerHistory.length === 0) return;
-    const prevAuthorityId = drawerHistory[drawerHistory.length - 1];
-    setDrawerHistory((prev) => prev.slice(0, -1));
-    loadAuthorityIntoDrawer(prevAuthorityId, null);
-  };
-
-  const handleCloseDrawer = () => {
-    drawerRequestRef.current += 1;
-    setDrawerOpen(false);
-    setDrawerHistory([]);
-    setPendingAnchor(null);
-    setActiveAuthorityId(null);
+    const currentSearch = window.location.search || '';
+    navigate(`/judgments/${encodeURIComponent(authorityId)}`, {
+      state: { fromSearch: currentSearch },
+    });
   };
 
   // Copy helpers
@@ -357,12 +302,6 @@ export const JudgmentsPage = () => {
     setCopiedItem(id);
     showToast(`Copied citation: ${text}`);
     setTimeout(() => setCopiedItem(null), 2000);
-  };
-
-  const handleCopyRatio = (ratioText) => {
-    if (!ratioText) return;
-    navigator.clipboard.writeText(ratioText);
-    showToast('Copied Ratio Decidendi to clipboard');
   };
 
   // Filter topics for the active domain
@@ -716,171 +655,6 @@ export const JudgmentsPage = () => {
           </section>
         )}
       </div>
-
-      {/* ─── SLIDE-OVER IN-APP JUDGMENT DRAWER (CLOUDFLARE R2 STREAMING) ─── */}
-      {drawerOpen && (
-        <div className="in-app-drawer-backdrop" onClick={handleCloseDrawer}>
-          <div className="in-app-drawer-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="drawer-header">
-              <div className="drawer-title-meta">
-                <div className="drawer-header-top-controls">
-                  {drawerHistory.length > 0 && (
-                    <button
-                      type="button"
-                      className="drawer-back-btn"
-                      onClick={handleDrawerBack}
-                    >
-                      <ArrowLeft size={13} />
-                      <span>Back</span>
-                    </button>
-                  )}
-                  <span className="drawer-badge">Cloudflare R2 In-App Authority Drawer</span>
-                </div>
-                <h3>{drawerData?.caseTitle || 'Loading Judgment Authority...'}</h3>
-                <div className="drawer-cites-row">
-                  {drawerData?.primaryCitation && (
-                    <span className="drawer-cite">{drawerData.primaryCitation}</span>
-                  )}
-                  {drawerData?.equivalentCitations?.map((ec, idx) => (
-                    <span key={idx} className="drawer-equiv-tag">
-                      {ec}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <button
-                className="btn-close-drawer"
-                onClick={handleCloseDrawer}
-                aria-label="Close drawer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="drawer-tabs">
-              <button
-                className={`drawer-tab-btn ${drawerTab === 'FULL_TEXT' ? 'active' : ''}`}
-                onClick={() => setDrawerTab('FULL_TEXT')}
-              >
-                In-App Full Text ({drawerData?.fullTextPages?.length || 0} Pages)
-              </button>
-              <button
-                className={`drawer-tab-btn ${drawerTab === 'IRAC' ? 'active' : ''}`}
-                onClick={() => setDrawerTab('IRAC')}
-              >
-                Structured IRAC Brief
-              </button>
-              {activeAuthorityId && (
-                <button
-                  className={`drawer-tab-btn ${drawerTab === 'RELATED' ? 'active' : ''}`}
-                  onClick={() => setDrawerTab('RELATED')}
-                >
-                  Related
-                </button>
-              )}
-            </div>
-
-            <div className="drawer-body">
-              {drawerLoading ? (
-                <div className="drawer-loading">
-                  <RefreshCw className="animate-spin" size={24} />
-                  <span>Streaming judgment pages from Cloudflare R2...</span>
-                </div>
-              ) : drawerTab === 'FULL_TEXT' ? (
-                <JudgmentFullTextPagesView
-                  fullTextPages={drawerData?.fullTextPages}
-                  pendingAnchor={pendingAnchor}
-                />
-              ) : drawerTab === 'RELATED' && activeAuthorityId ? (
-                <RelatedJudgmentsPanel
-                  authorityId={activeAuthorityId}
-                  currentAuthorityTitle={drawerData?.caseTitle}
-                  cacheRef={relatedCacheRef}
-                  onOpenAuthority={handleOpenRelatedAuthority}
-                  onJumpInCurrentJudgment={handleJumpInCurrentJudgment}
-                />
-              ) : (
-                <div className="irac-content-view">
-                  {drawerData?.iracBrief?.facts && (
-                    <div className="irac-block">
-                      <span className="irac-label">Facts:</span>
-                      <p>{drawerData.iracBrief.facts}</p>
-                    </div>
-                  )}
-
-                  {drawerData?.iracBrief?.issuesFramed && drawerData.iracBrief.issuesFramed.length > 0 && (
-                    <div className="irac-block">
-                      <span className="irac-label">Issues Framed:</span>
-                      <ul>
-                        {drawerData.iracBrief.issuesFramed.map((iss, i) => (
-                          <li key={i}>{iss}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {drawerData?.iracBrief?.provisionsCited && drawerData.iracBrief.provisionsCited.length > 0 && (
-                    <div className="irac-block">
-                      <span className="irac-label">Statutes &amp; Provisions Cited:</span>
-                      <div className="prov-tags">
-                        {drawerData.iracBrief.provisionsCited.map((p, i) => (
-                          <span key={i} className="prov-pill">
-                            {p}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {drawerData?.iracBrief?.ratioDecidendi && (
-                    <div className="irac-block ratio-box">
-                      <span className="irac-label" style={{ color: '#047857' }}>
-                        Ratio Decidendi:
-                      </span>
-                      <p>
-                        <strong>{drawerData.iracBrief.ratioDecidendi}</strong>
-                      </p>
-                    </div>
-                  )}
-
-                  {drawerData?.iracBrief?.finalOrderHeld && (
-                    <div className="irac-block">
-                      <span className="irac-label">Final Order Held:</span>
-                      <p>{drawerData.iracBrief.finalOrderHeld}</p>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="drawer-footer-row">
-              <div style={{ display: 'flex', gap: '8px' }}>
-                {drawerData?.primaryCitation && (
-                  <button
-                    className="btn-modal-action-subtle"
-                    onClick={() => handleCopyCitation(drawerData.primaryCitation, 'drawer')}
-                  >
-                    <Copy size={13} />
-                    <span>Copy Citation</span>
-                  </button>
-                )}
-                {drawerData?.iracBrief?.ratioDecidendi && (
-                  <button
-                    className="btn-modal-action-subtle"
-                    onClick={() => handleCopyRatio(drawerData.iracBrief.ratioDecidendi)}
-                  >
-                    <span>Copy Ratio</span>
-                  </button>
-                )}
-              </div>
-
-              <button className="btn-modal-action-dark" onClick={handleCloseDrawer}>
-                Close Drawer
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ─── TOAST NOTIFICATION ─── */}
       {toastMsg && <div className="toast-popup">{toastMsg}</div>}

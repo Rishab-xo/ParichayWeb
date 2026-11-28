@@ -6,6 +6,7 @@ import MainLayout from './layouts/MainLayout';
 import Home from './pages/Home';
 import WorkspacePage from './pages/WorkspacePage';
 import JudgmentsPage from './pages/JudgmentsPage';
+import JudgmentReaderPage from './pages/JudgmentReaderPage';
 import ActsPage from './pages/ActsPage';
 import { IntakeOrchestrator } from './components/IntakeOrchestrator';
 
@@ -16,6 +17,7 @@ function App() {
         <Route path="/" element={<MainLayout />}>
           <Route index element={<Home />} />
           <Route path="judgments" element={<JudgmentsPage />} />
+          <Route path="judgments/:authorityId" element={<JudgmentReaderPage />} />
           <Route path="acts" element={<ActsPage />} />
           <Route path="arguments" element={<Navigate to="/workspaces?tab=free-arguments" replace />} />
           <Route path="workspaces" element={<WorkspacePage />} />

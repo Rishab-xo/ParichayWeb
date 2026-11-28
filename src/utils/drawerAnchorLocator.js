@@ -58,6 +58,39 @@ function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function expandParaSpanEnd(rawText, startOffset, initialEndOffset, maxChars = 220) {
+  if (!rawText || typeof rawText !== 'string') {
+    return initialEndOffset;
+  }
+  const safeStart = Math.max(0, startOffset);
+  const safeMinEnd = Math.max(safeStart, initialEndOffset);
+  const hardCap = Math.min(rawText.length, safeStart + maxChars);
+  if (safeMinEnd >= hardCap) {
+    return safeMinEnd;
+  }
+
+  let limit = hardCap;
+  const lookahead = rawText.slice(safeMinEnd, hardCap);
+  const paraBreak = /\r?\n\s*(?:\r?\n|\[\d+\]|\d+\s*[.):-])/.exec(lookahead);
+  if (paraBreak && paraBreak.index >= 0) {
+    limit = safeMinEnd + paraBreak.index;
+  }
+
+  // Prefer snapping cleanly at a word boundary when capped mid-paragraph
+  if (limit === hardCap && hardCap < rawText.length && !/\s/.test(rawText[hardCap])) {
+    const slice = rawText.slice(safeMinEnd, limit);
+    const lastSpace = slice.search(/\s+\S*$/);
+    if (lastSpace > 24) {
+      limit = safeMinEnd + lastSpace;
+    }
+  }
+
+  while (limit > safeMinEnd && /\s/.test(rawText[limit - 1])) {
+    limit -= 1;
+  }
+  return Math.max(safeMinEnd, limit);
+}
+
 function findParaRefInPages(fullTextPages, indexedPages, paraRef) {
   if (!paraRef || typeof paraRef !== 'string') {
     return null;
@@ -73,7 +106,11 @@ function findParaRefInPages(fullTextPages, indexedPages, paraRef) {
   if (normPara.length >= 6) {
     const directHit = findNormalizedNeedleInPages(indexedPages, normPara, 'PARA_REF');
     if (directHit) {
-      return directHit;
+      const pageObj = fullTextPages.find((p) => p?.pageNumber === directHit.pageNumber);
+      return {
+        ...directHit,
+        endOffset: expandParaSpanEnd(pageObj?.pageMarkdown, directHit.startOffset, directHit.endOffset),
+      };
     }
   }
 
@@ -101,10 +138,12 @@ function findParaRefInPages(fullTextPages, indexedPages, paraRef) {
       const match = regex.exec(text);
       if (match) {
         const leadingNewline = match[0].startsWith('\n') ? 1 : 0;
+        const startOffset = match.index + leadingNewline;
+        const initialEnd = match.index + match[0].length;
         return {
           pageNumber: page.pageNumber,
-          startOffset: match.index + leadingNewline,
-          endOffset: match.index + match[0].length,
+          startOffset,
+          endOffset: expandParaSpanEnd(text, startOffset, initialEnd),
           matchedBy: 'PARA_REF',
         };
       }
@@ -144,26 +183,24 @@ export function locateAnchorInPages(fullTextPages, anchorQuote, paraRef) {
       return exactHit;
     }
 
-    // Fallback for long quotes or quotes crossing page boundaries
+    // Fallback for long quotes, page breaks, or parenthetical multi-case edits
+    const fallbackWindows = [];
     if (normAnchor.length > 24) {
-      const sliceLen = Math.min(48, normAnchor.length);
-      const prefixHit = findNormalizedNeedleInPages(
-        indexedPages,
-        normAnchor.slice(0, sliceLen),
-        'ANCHOR'
-      );
-      if (prefixHit) {
-        return prefixHit;
-      }
+      fallbackWindows.push(normAnchor.slice(0, Math.min(48, normAnchor.length)));
+    }
+    if (normAnchor.length > 48) {
+      fallbackWindows.push(normAnchor.slice(normAnchor.length - 48));
+    }
+    if (normAnchor.length > 36) {
+      fallbackWindows.push(normAnchor.slice(normAnchor.length - 28));
+      fallbackWindows.push(normAnchor.slice(0, 28));
+    }
 
-      if (normAnchor.length > 48) {
-        const suffixHit = findNormalizedNeedleInPages(
-          indexedPages,
-          normAnchor.slice(normAnchor.length - 48),
-          'ANCHOR'
-        );
-        if (suffixHit) {
-          return suffixHit;
+    for (const needle of fallbackWindows) {
+      if (needle.length >= 24) {
+        const windowHit = findNormalizedNeedleInPages(indexedPages, needle, 'ANCHOR');
+        if (windowHit) {
+          return windowHit;
         }
       }
     }
