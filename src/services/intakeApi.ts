@@ -1,4 +1,5 @@
 import { IntakeRequest, IntakeResponse } from '../types/intake';
+import { downloadAuthorizedFile } from './httpClient';
 
 /**
  * Typed error class representing intake API exceptions.
@@ -160,31 +161,12 @@ export async function downloadBriefPdf(
   markdown: string,
   filename = `Refirm_Legal_Strategy_${new Date().toISOString().slice(0, 10)}.pdf`
 ): Promise<void> {
-  const url = resolvePdfExportUrl();
-  const response = await fetch(url, {
+  // Authenticated fetch -> blob download (fresh Clerk JWT, Content-Disposition filename, URL always revoked).
+  await downloadAuthorizedFile(resolvePdfExportUrl(), {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
     body: JSON.stringify({ markdownBrief: markdown, markdown }),
+    fallbackFilename: filename,
   });
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    throw new Error(
-      `PDF export failed with HTTP ${response.status}${errorText ? `: ${errorText}` : ''}`
-    );
-  }
-
-  const blob = await response.blob();
-  const blobUrl = window.URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = blobUrl;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.URL.revokeObjectURL(blobUrl);
 }
 
 export interface PipelineBriefPayload {

@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import rehypeSanitize from 'rehype-sanitize';
 import { parseBriefAssumptions } from '../utils/intakeUtils';
 import { createQuickConsult } from '../services/workspaceApi';
+import { downloadAuthorizedFile } from '../services/httpClient';
 
 interface LegalBriefViewerProps {
   generatedBrief: string;
@@ -48,27 +49,11 @@ export const LegalBriefViewer: React.FC<LegalBriefViewerProps> = ({ generatedBri
     setExportError(null);
 
     try {
-      const response = await fetch('/api/v1.0/export/pdf', {
+      await downloadAuthorizedFile('/export/pdf', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
         body: JSON.stringify({ markdownBrief: generatedBrief }),
+        fallbackFilename: `Refirm_Legal_Strategy_${new Date().toISOString().slice(0, 10)}.pdf`,
       });
-
-      if (!response.ok) {
-        throw new Error(`Export failed with HTTP status ${response.status}`);
-      }
-
-      const blob = await response.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = downloadUrl;
-      link.download = `Refirm_Legal_Strategy_${new Date().toISOString().slice(0, 10)}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(downloadUrl);
     } catch (err: any) {
       setExportError(err.message || 'Unable to generate court-ready PDF.');
     } finally {

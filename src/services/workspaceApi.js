@@ -1,73 +1,12 @@
-import { getValidAuthToken, getActiveToken, formatAuthHeader } from './authTokenManager';
-
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api/v1.0';
+import { apiRequestJson, downloadAuthorizedFile } from './httpClient';
 
 /**
- * Resolves base URL cleanly
- */
-const getBaseUrl = () => {
-    return API_BASE_URL.replace(/\/+$/, '');
-};
-
-/**
- * Helper to execute authorized fetch requests to workspace endpoints
+ * Executes an authorized request to workspace endpoints through the central client
+ * (fresh Clerk JWT per call, single refreshed retry on 401, session-expired surfacing).
+ * Supports `signal` for AbortController-based cancellation.
  */
 async function workspaceFetch(endpoint, options = {}) {
-    const base = getBaseUrl();
-    const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-    const url = `${base}${cleanEndpoint}`;
-
-    const rawToken = options.token || await getValidAuthToken();
-    const authHeader = formatAuthHeader(rawToken);
-
-    const headers = {
-        ...(authHeader ? { 'Authorization': authHeader } : {}),
-        ...options.headers,
-    };
-
-    // If body is not FormData, default to application/json
-    if (!(options.body instanceof FormData) && !headers['Content-Type']) {
-        headers['Content-Type'] = 'application/json';
-    }
-
-    const response = await fetch(url, {
-        ...options,
-        headers,
-    });
-
-    // Auto-retry once on 401: Clerk token refresh
-    if (response.status === 401 && !options._isRetry) {
-        console.warn('[WorkspaceAPI] 401 Unauthorized received, attempting token refresh...');
-        const freshToken = await getValidAuthToken(true);
-        if (freshToken) {
-            return workspaceFetch(endpoint, {
-                ...options,
-                _isRetry: true,
-                token: freshToken,
-            });
-        }
-    }
-
-    if (!response.ok) {
-        if (response.status === 401 || response.status === 403) {
-            throw new Error('You are currently logged out. Please sign in to use this service.');
-        }
-        let errorMsg = `HTTP ${response.status} ${response.statusText}`;
-        try {
-            const errJson = await response.json();
-            errorMsg = errJson.message || errJson.error || JSON.stringify(errJson);
-        } catch {
-            const text = await response.text();
-            if (text) errorMsg = text;
-        }
-        throw new Error(errorMsg);
-    }
-
-    const contentType = response.headers.get('content-type') || '';
-    if (contentType.includes('application/json')) {
-        return await response.json();
-    }
-    return await response.text();
+    return apiRequestJson(endpoint, options);
 }
 
 /**
@@ -216,8 +155,8 @@ export async function listDrafts(workspaceId) {
 /**
  * Fetches a specific draft by ID.
  */
-export async function getDraft(workspaceId, draftId) {
-    return workspaceFetch(`/workspaces/${workspaceId}/drafts/${draftId}`, { method: 'GET' });
+export async function getDraft(workspaceId, draftId, { signal } = {}) {
+    return workspaceFetch(`/workspaces/${workspaceId}/drafts/${draftId}`, { method: 'GET', signal });
 }
 
 /**
@@ -237,6 +176,66 @@ export async function populateAiNarrativeBlocks(workspaceId, draftId, customLawy
     return workspaceFetch(`/workspaces/${workspaceId}/drafts/${draftId}/ai-populate`, {
         method: 'POST',
         body: JSON.stringify({ customLawyerInstruction }),
+    });
+}
+
+/**
+ * Queues AI narrative synthesis in the background (HTTP 202). Returns the draft with
+ * populationStatus = POPULATING; poll getDraft until COMPLETED or FAILED.
+ * HTTP 409 means a population run is already in progress for this draft.
+ */
+export async function populateAiNarrativeBlocksAsync(workspaceId, draftId, customLawyerInstruction = '', { signal } = {}) {
+    return workspaceFetch(`/workspaces/${workspaceId}/drafts/${draftId}/ai-populate-async`, {
+        method: 'POST',
+        body: JSON.stringify({ customLawyerInstruction }),
+        signal,
+    });
+}
+
+/**
+ * Deterministic DraftHealthService report: { overallStatus: READY | NEEDS_ATTENTION | BLOCKED, score, checks[] }.
+ */
+export async function getDraftHealth(workspaceId, draftId, { signal } = {}) {
+    return workspaceFetch(`/workspaces/${workspaceId}/drafts/${draftId}/health`, { method: 'GET', signal });
+}
+
+/**
+ * Persists the court format profile (SC_A4 | HC_A4 | HC_LEGAL | DISTRICT_STANDARD | LEGAL_NOTICE) used by exports.
+ */
+export async function updateDraftFormatProfile(workspaceId, draftId, courtFormatProfile) {
+    return workspaceFetch(`/workspaces/${workspaceId}/drafts/${draftId}/format-profile`, {
+        method: 'PATCH',
+        body: JSON.stringify({ courtFormatProfile }),
+    });
+}
+
+/**
+ * Saves a manual edit to ONE canonical DocumentBlock (by blockId) as rawContent.
+ * Sibling blocks and the verification report (incl. strategyPlan) are untouched server-side.
+ * lockBlock is omitted unless explicitly given, so the block's lock state is preserved.
+ */
+export async function updateDocumentBlockContent(workspaceId, draftId, blockId, rawContent, { lockBlock } = {}) {
+    const body = { rawContent: rawContent ?? '' };
+    if (typeof lockBlock === 'boolean') body.lockBlock = lockBlock;
+    return workspaceFetch(`/workspaces/${workspaceId}/drafts/${draftId}/blocks/${encodeURIComponent(blockId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+    });
+}
+
+/**
+ * Authenticated court-ready export download (.docx | .pdf) via fetch -> blob.
+ * Filename is taken from the backend's Content-Disposition header.
+ */
+export async function downloadDraftExport(workspaceId, draftId, format, { fallbackTitle = 'Draft', version = null } = {}) {
+    if (format !== 'docx' && format !== 'pdf') {
+        throw new Error(`Unsupported export format: ${format}`);
+    }
+    const safeTitle = String(fallbackTitle || 'Draft').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Draft';
+    const fallbackFilename = `${safeTitle}${version ? `_v${version}` : ''}.${format}`;
+    return downloadAuthorizedFile(`/workspaces/${workspaceId}/drafts/${draftId}/export/${format}`, {
+        method: 'GET',
+        fallbackFilename,
     });
 }
 
@@ -438,6 +437,11 @@ export default {
     getDraft,
     updateDraftParticulars,
     populateAiNarrativeBlocks,
+    populateAiNarrativeBlocksAsync,
+    getDraftHealth,
+    updateDraftFormatProfile,
+    updateDocumentBlockContent,
+    downloadDraftExport,
     refineSingleAiBlock,
     updateAiBlockManually,
     generateArgumentSheet,

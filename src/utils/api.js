@@ -1,71 +1,14 @@
-import { getValidAuthToken, getActiveToken, formatAuthHeader } from '../services/authTokenManager';
+import { getValidAuthToken, formatAuthHeader } from '../services/authTokenManager';
+import { API_BASE_URL, apiRequestJson, downloadAuthorizedFile } from '../services/httpClient';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api/v1.0';
-
-export { getValidAuthToken, getActiveToken, formatAuthHeader };
+export { getValidAuthToken, formatAuthHeader };
 
 /**
- * Generic request helper with automatic auth header injection, token refresh, and error handling.
+ * Generic request helper. Delegates to the central authenticated client (fresh Clerk JWT per call,
+ * single refreshed retry on 401, clean session-expired error).
  */
 async function apiRequest(endpoint, options = {}, customToken = null) {
-    const url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
-    const rawToken = customToken || await getValidAuthToken();
-    const authHeader = formatAuthHeader(rawToken);
-
-    const headers = {
-        'Content-Type': 'application/json',
-        ...(authHeader ? { 'Authorization': authHeader } : {}),
-        ...options.headers,
-    };
-
-    const config = {
-        ...options,
-        headers,
-    };
-
-    const response = await fetch(url, config);
-
-    // Resilient 401 interceptor: If token expired, force Clerk to refresh and retry ONCE
-    if (response.status === 401 && !options._isRetry) {
-        console.warn('[API] 401 Unauthorized encountered, refreshing token and retrying request...');
-        const freshToken = await getValidAuthToken(true);
-        if (freshToken) {
-            return apiRequest(endpoint, { ...options, _isRetry: true }, freshToken);
-        }
-    }
-
-    if (!response.ok) {
-        if (response.status === 401 || response.status === 403) {
-            throw new Error('You are currently logged out. Please sign in to use this service.');
-        }
-        let errorDetails = `HTTP ${response.status} ${response.statusText}`;
-        try {
-            const errorJson = await response.json();
-            errorDetails = errorJson.message || errorJson.error || JSON.stringify(errorJson);
-        } catch {
-            const errorText = await response.text();
-            if (errorText) errorDetails = errorText;
-        }
-        throw new Error(errorDetails);
-    }
-
-    // Return blob if response is a file download
-    const contentType = response.headers.get('content-type') || '';
-    if (contentType.includes('application/pdf') || contentType.includes('application/octet-stream')) {
-        return response.blob();
-    }
-
-    // Return text if response is plain text (like draft markdown)
-    if (contentType.includes('text/plain') || contentType.includes('text/markdown')) {
-        return response.text();
-    }
-
-    // Return JSON by default
-    try {
-        return await response.json();
-    } catch {
-        return await response.text();
-    }
+    return apiRequestJson(endpoint, { ...options, token: customToken || undefined });
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -187,6 +130,20 @@ export async function exportDocument(format, htmlContent, token = null) {
     }, token);
 }
 
+/**
+ * Authenticated download of an exported HTML document (fetch -> blob -> browser download).
+ * @param {'pdf' | 'docx'} format
+ * @param {string} htmlContent
+ * @returns {Promise<string>} filename used
+ */
+export async function downloadExportedDocument(format, htmlContent) {
+    return downloadAuthorizedFile(`/export/${format}`, {
+        method: 'POST',
+        body: JSON.stringify({ htmlContent }),
+        fallbackFilename: format === 'docx' ? 'Legal_Brief.docx' : 'Refirm_Legal_Strategy.pdf',
+    });
+}
+
 // ─────────────────────────────────────────────────────────────
 // AI TEST & DIAGNOSTICS ENDPOINTS (/ai)
 // ─────────────────────────────────────────────────────────────
@@ -226,7 +183,7 @@ export default {
     generateDraftFromSession,
     forceCompleteSession,
     exportDocument,
+    downloadExportedDocument,
     testAiConnection,
-    getActiveToken,
     API_BASE_URL,
 };

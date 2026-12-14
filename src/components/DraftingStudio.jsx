@@ -1,7 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeSanitize from 'rehype-sanitize';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   listTemplates,
   getTemplate,
@@ -10,15 +7,19 @@ import {
   listDrafts,
   getDraft,
   updateDraftParticulars,
-  populateAiNarrativeBlocks,
   refineSingleAiBlock,
   updateAiBlockManually,
+  updateDocumentBlockContent,
+  downloadDraftExport,
 } from '../services/workspaceApi';
+import { isSessionExpiredError } from '../services/httpClient';
+import { useDraftPopulationPoller } from '../hooks/useDraftPopulationPoller';
+import DraftEditorCanvas from './draft/DraftEditorCanvas';
+import DraftSidebarTabs from './draft/DraftSidebarTabs';
 import {
   FileText,
   Sparkles,
   Layers,
-  Scale,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
@@ -26,16 +27,8 @@ import {
   Download,
   BookOpen,
   ArrowRight,
-  ShieldCheck,
   Check,
-  ChevronRight,
-  Info,
-  Clock,
-  ExternalLink,
   Plus,
-  Eye,
-  SlidersHorizontal,
-  FileCheck,
   Lock,
   Unlock,
   Send,
@@ -52,21 +45,21 @@ import {
   Heading1,
   List,
   AlignLeft,
+  SlidersHorizontal,
 } from 'lucide-react';
 import '../styles/DraftingStudio.css';
-import { InspectorRightPane } from './InspectorRightPane';
 
-const CATEGORY_LABELS = {
-  NOTICES: { label: 'Legal Notice', color: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-  PLEADINGS_COMPLAINTS: { label: 'Pleading / Complaint', color: 'bg-purple-50 text-purple-700 border-purple-200' },
-  REPLIES_DEFENSE: { label: 'Reply / Defense', color: 'bg-blue-50 text-blue-700 border-blue-200' },
-  AFFIDAVITS_CERTIFICATES: { label: 'Affidavit / Certificate', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  APPEALS: { label: 'Statutory Appeal', color: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
-  AGREEMENTS_DEEDS: { label: 'Agreement / Deed', color: 'bg-amber-50 text-amber-700 border-amber-200' },
-};
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }) => {
+function isAuthError(err) {
+  return isSessionExpiredError(err) || err?.message?.includes('logged out') || err?.message?.includes('sign in');
+}
+
+export const DraftingStudio = ({ workspace, onRefreshWorkspace, onRefresh, onAuthRequired }) => {
   const workspaceId = workspace?.workspaceId;
+  const refreshWorkspace = onRefreshWorkspace || onRefresh;
 
   // Recommendations and Drafts
   const [recommendations, setRecommendations] = useState([]);
@@ -78,22 +71,21 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
   // Loading & Action states
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [isInitializing, setIsInitializing] = useState(false);
-  const [isPopulatingAi, setIsPopulatingAi] = useState(false);
   const [isUpdatingParticulars, setIsUpdatingParticulars] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
   const [copied, setCopied] = useState(false);
+  const toastTimerRef = useRef(null);
 
   // Template Catalog Modal
   const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [catalogTemplates, setCatalogTemplates] = useState([]);
-  const [catalogCategory, setCatalogCategory] = useState('ALL');
-  const [previewTemplate, setPreviewTemplate] = useState(null);
 
-  // AI Narrative Directive Modal (Batch)
+  // AI Narrative Directive Modal (async batch generation)
   const [showAiModal, setShowAiModal] = useState(false);
   const [customLawyerInstruction, setCustomLawyerInstruction] = useState('');
 
-  // Editable Particulars form state
+  // Particulars drawer
+  const [showParticularsPanel, setShowParticularsPanel] = useState(false);
   const [particularsForm, setParticularsForm] = useState({});
   const [selectedParticularKey, setSelectedParticularKey] = useState(null);
 
@@ -104,26 +96,45 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
   const [lockAfterRefine, setLockAfterRefine] = useState(true);
   const [isRefiningBlock, setIsRefiningBlock] = useState(false);
 
-  // ─── NEW IMAGE 1 & 4 SPLIT VIEW STATE ───
-  const [sidebarTab, setSidebarTab] = useState('PARTICULARS'); // 'PARTICULARS' | 'AUTHORITIES' | 'AI_BLOCKS'
-  const [authoritiesSubTab, setAuthoritiesSubTab] = useState('CASES'); // 'CASES' | 'STATUTES'
-  const [showInlineAiBar, setShowInlineAiBar] = useState(true);
+  // Inline "Edit with AI" bar
   const [selectedAiPill, setSelectedAiPill] = useState('formal');
   const [inlineAiPrompt, setInlineAiPrompt] = useState('');
   const [isApplyingInlineAi, setIsApplyingInlineAi] = useState(false);
+
+  // Export menu
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState(null);
 
   // Chat conversation for the draft (Left Pane)
   const [draftChatMessages, setDraftChatMessages] = useState([]);
   const [draftChatInput, setDraftChatInput] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
 
-  const showToast = (msg, duration = 3000) => {
+  const showToast = useCallback((msg, duration = 3000) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), duration);
-  };
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), duration);
+  }, []);
 
-  // Load recommendations and drafts on workspace change
-  const loadStudioData = async () => {
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
+
+  /**
+   * Applies a server-returned WorkspaceDraftDTO. Ignores responses for a draft that is no longer
+   * selected, so a late poll / save can never overwrite another draft in the editor.
+   */
+  const applyDraftUpdate = useCallback((updated) => {
+    if (!updated?.draftId) return;
+    setActiveDraft((prev) => (!prev || prev.draftId === updated.draftId ? updated : prev));
+    setDrafts((list) => list.map((d) => (d.draftId === updated.draftId ? { ...d, ...updated } : d)));
+  }, []);
+
+  const { isPopulating, progress: populationProgress, error: populationError, start: startPopulation, resume: resumePopulation, cancel: cancelPopulation, clearError: clearPopulationError } = useDraftPopulationPoller({ workspaceId, onDraftUpdate: applyDraftUpdate });
+
+  const activeDraftId = activeDraft?.draftId || null;
+
+  const loadStudioData = useCallback(async () => {
     if (!workspaceId) return;
     setLoadingInitial(true);
     try {
@@ -143,6 +154,9 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
         getTemplate(latest.templateId)
           .then(setActiveManifest)
           .catch(() => null);
+        if (latest.populationStatus === 'POPULATING') {
+          resumePopulation(latest.draftId);
+        }
       } else {
         setSelectedDraftId(null);
         setActiveDraft(null);
@@ -153,14 +167,18 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
     } finally {
       setLoadingInitial(false);
     }
-  };
+  }, [workspaceId, resumePopulation]);
 
   useEffect(() => {
     loadStudioData();
-  }, [workspaceId]);
+  }, [loadStudioData]);
 
   // Load draft details when selection changes
   const handleSelectDraft = async (draftId) => {
+    if (isPopulating && draftId !== activeDraftId) {
+      // Stop watching the previous draft locally; its server-side run continues.
+      cancelPopulation();
+    }
     setSelectedDraftId(draftId);
     try {
       const draft = await getDraft(workspaceId, draftId);
@@ -168,14 +186,18 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
       setParticularsForm(draft.filledParticulars || {});
       const manifest = await getTemplate(draft.templateId);
       setActiveManifest(manifest);
+      if (draft.populationStatus === 'POPULATING') {
+        resumePopulation(draft.draftId);
+      }
     } catch (err) {
       console.error('Failed to load draft:', err);
+      if (isAuthError(err)) onAuthRequired?.();
     }
   };
 
   // Initialize Draft from a Template (0 tokens)
   const handleInitializeFromTemplate = async (templateId) => {
-    if (!workspaceId) return;
+    if (!workspaceId || isInitializing) return;
     setIsInitializing(true);
     try {
       const newDraft = await initializeDraft(workspaceId, templateId);
@@ -184,7 +206,7 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
       await handleSelectDraft(newDraft.draftId);
     } catch (err) {
       console.error('Failed to initialize draft:', err);
-      if (err.message?.includes('logged out') || err.message?.includes('sign in')) {
+      if (isAuthError(err)) {
         onAuthRequired?.();
       } else {
         alert('Failed to initialize draft: ' + err.message);
@@ -197,53 +219,104 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
   // Update scalar particulars (0 tokens)
   const handleSaveParticulars = async (e) => {
     if (e) e.preventDefault();
-    if (!workspaceId || !activeDraft) return;
+    if (!workspaceId || !activeDraft || isPopulating) return;
 
     setIsUpdatingParticulars(true);
     try {
       const updated = await updateDraftParticulars(workspaceId, activeDraft.draftId, particularsForm);
-      setActiveDraft(updated);
+      applyDraftUpdate(updated);
       showToast(`Particulars updated! Generated draft v${updated.version}`);
-      onRefreshWorkspace?.();
+      refreshWorkspace?.();
     } catch (err) {
       console.error('Failed to update particulars:', err);
-      alert('Failed to update particulars: ' + err.message);
+      if (isAuthError(err)) onAuthRequired?.();
+      else alert('Failed to update particulars: ' + err.message);
     } finally {
       setIsUpdatingParticulars(false);
     }
   };
 
-  // Synthesize AI Narrative Blocks
-  const handlePopulateAiNarrative = async () => {
-    if (!workspaceId || !activeDraft) return;
-
-    setIsPopulatingAi(true);
+  // Async AI narrative generation (/ai-populate-async + polling)
+  const handleGenerateDraft = (e) => {
+    if (e) e.preventDefault();
+    if (!activeDraftId || isPopulating) return;
     setShowAiModal(false);
+    clearPopulationError();
+    startPopulation(activeDraftId, customLawyerInstruction.trim());
+    setCustomLawyerInstruction('');
+  };
+
+  useEffect(() => {
+    if (populationProgress.phase === 'COMPLETED') {
+      showToast('AI narrative sections drafted.');
+      refreshWorkspace?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [populationProgress.phase]);
+
+  // ─── Editor canvas callbacks (stable, so the memoized canvas does not re-render) ───
+
+  const handleBlockSave = useCallback(async (blockId, rawContent) => {
+    if (!workspaceId || !activeDraftId) return;
     try {
-      const updated = await populateAiNarrativeBlocks(workspaceId, activeDraft.draftId, customLawyerInstruction);
-      setActiveDraft(updated);
-      setCustomLawyerInstruction('');
-      showToast(`AI narrative blocks drafted for v${updated.version}!`);
-      onRefreshWorkspace?.();
+      const updated = await updateDocumentBlockContent(workspaceId, activeDraftId, blockId, rawContent);
+      applyDraftUpdate(updated);
+      showToast(`Block saved · v${updated.version}`);
     } catch (err) {
-      console.error('Failed to populate AI blocks:', err);
-      if (err.message?.includes('logged out') || err.message?.includes('sign in')) {
-        onAuthRequired?.();
-      } else {
-        alert('Failed to populate AI blocks: ' + err.message);
-      }
-    } finally {
-      setIsPopulatingAi(false);
+      if (isAuthError(err)) onAuthRequired?.();
+      throw err;
+    }
+  }, [workspaceId, activeDraftId, applyDraftUpdate, showToast, onAuthRequired]);
+
+  const handleToggleDocumentBlockLock = useCallback(async (block) => {
+    if (!workspaceId || !activeDraftId || !block?.blockId) return;
+    const nextLock = !block.locked;
+    try {
+      // Re-sends the block's own rawContent unchanged, so only the lock flag changes.
+      const updated = await updateDocumentBlockContent(workspaceId, activeDraftId, block.blockId, block.rawContent, { lockBlock: nextLock });
+      applyDraftUpdate(updated);
+      showToast(nextLock ? 'Section locked' : 'Section unlocked');
+    } catch (err) {
+      if (isAuthError(err)) onAuthRequired?.();
+      showToast('Lock toggle failed: ' + err.message, 4000);
+    }
+  }, [workspaceId, activeDraftId, applyDraftUpdate, showToast, onAuthRequired]);
+
+  const handleOpenRefineBlock = useCallback((blockKey) => {
+    setSelectedBlockKey(blockKey);
+    setBlockRefineInstruction('');
+    setLockAfterRefine(true);
+    setShowBlockRefineModal(true);
+  }, []);
+
+  const handleRequestAiGeneration = useCallback(() => setShowAiModal(true), []);
+  const handleOpenParticulars = useCallback(() => setShowParticularsPanel(true), []);
+
+  // Legacy (no documentBlocks) AI block lock toggle — keyed by manifest aiBlock key.
+  const handleToggleLegacyBlockLock = async (blockKey) => {
+    if (!activeDraft) return;
+    const content = activeDraft.generatedAiBlocks?.[blockKey];
+    if (!content) return;
+    const newLock = !activeDraft.lockedAiBlockKeys?.includes(blockKey);
+    try {
+      const updated = await updateAiBlockManually(workspaceId, activeDraft.draftId, blockKey, {
+        manualMarkdownContent: content,
+        lockBlock: newLock,
+      });
+      applyDraftUpdate(updated);
+      showToast(newLock ? `Block '${blockKey}' locked` : `Block '${blockKey}' unlocked`);
+    } catch (err) {
+      console.error('Failed to toggle block lock:', err);
+      showToast('Lock toggle failed: ' + err.message, 4000);
     }
   };
 
-  // Inline "Edit with AI" Handler (Matching Image 1)
+  // Inline "Edit with AI" Handler
   const handleApplyInlineAi = async () => {
-    if (!inlineAiPrompt.trim() || !activeDraft || isApplyingInlineAi) return;
+    if (!inlineAiPrompt.trim() || !activeDraft || isApplyingInlineAi || isPopulating) return;
 
     setIsApplyingInlineAi(true);
     try {
-      // Find first non-locked AI block key or use 'factual_defense_and_denial'
       const blockKey = activeManifest?.aiBlocks?.[0]?.key || 'factual_defense_and_denial';
       const promptText = `Action: ${selectedAiPill.toUpperCase()}. Instruction: ${inlineAiPrompt.trim()}`;
 
@@ -252,7 +325,7 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
         lockAfterRefine: true,
       });
 
-      setActiveDraft(updated);
+      applyDraftUpdate(updated);
       showToast(`Pleading refined with instruction: "${inlineAiPrompt.trim()}"`);
       setInlineAiPrompt('');
     } catch (err) {
@@ -266,7 +339,7 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
   // Send message in Draft Chat (Left pane)
   const handleSendDraftChat = async (e) => {
     e.preventDefault();
-    if (!draftChatInput.trim() || isSendingChat) return;
+    if (!draftChatInput.trim() || isSendingChat || !activeDraft || isPopulating) return;
 
     const userText = draftChatInput.trim();
     setDraftChatMessages((prev) => [
@@ -283,7 +356,7 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
         lockAfterRefine: false,
       });
 
-      setActiveDraft(updated);
+      applyDraftUpdate(updated);
       setDraftChatMessages((prev) => [
         ...prev,
         {
@@ -299,25 +372,18 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
         {
           id: Date.now() + 1,
           sender: 'ai',
-          text: `Under Section 482 BNSS, this modification has been recorded into the drafting context.`,
+          text: `The draft was not changed: ${err?.message || 'the request failed'}. Please try again.`,
         },
       ]);
+      if (isAuthError(err)) onAuthRequired?.();
     } finally {
       setIsSendingChat(false);
     }
   };
 
-  // Step 3.1: Single Block Refinement Handler
-  const handleOpenRefineBlock = (blockKey) => {
-    setSelectedBlockKey(blockKey);
-    setBlockRefineInstruction('');
-    setLockAfterRefine(true);
-    setShowBlockRefineModal(true);
-  };
-
   const handleExecuteRefineBlock = async (e) => {
     e.preventDefault();
-    if (!selectedBlockKey || !activeDraft) return;
+    if (!selectedBlockKey || !activeDraft || isPopulating) return;
 
     setIsRefiningBlock(true);
     try {
@@ -325,7 +391,7 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
         lawyerInstruction: blockRefineInstruction.trim(),
         lockAfterRefine,
       });
-      setActiveDraft(updated);
+      applyDraftUpdate(updated);
       setShowBlockRefineModal(false);
       showToast(`Narrative block '${selectedBlockKey}' refined successfully!`);
     } catch (err) {
@@ -336,33 +402,12 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
     }
   };
 
-  const handleToggleBlockLock = async (blockKey) => {
-    if (!activeDraft) return;
-    const isLocked = activeDraft.lockedAiBlockKeys?.includes(blockKey);
-    const newLock = !isLocked;
-
-    try {
-      const updated = await updateAiBlockManually(workspaceId, activeDraft.draftId, blockKey, {
-        manualMarkdownContent: activeDraft.aiBlockValues?.[blockKey] || '',
-        lockBlock: newLock,
-      });
-      setActiveDraft(updated);
-      showToast(newLock ? `Block '${blockKey}' locked` : `Block '${blockKey}' unlocked`);
-    } catch (err) {
-      console.error('Failed to toggle block lock:', err);
-      showToast('Lock toggle failed: ' + err.message, 4000);
-    }
-  };
-
   // Open Template Catalog Modal
   const handleOpenCatalog = async () => {
     setShowCatalogModal(true);
     try {
       const list = await listTemplates();
       setCatalogTemplates(list || []);
-      if (list && list.length > 0 && !previewTemplate) {
-        setPreviewTemplate(list[0]);
-      }
     } catch (err) {
       console.error('Failed to load templates catalog:', err);
     }
@@ -377,17 +422,42 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
   };
 
   const handleDownloadMarkdown = () => {
+    setShowExportMenu(false);
     if (!activeDraft?.renderedMarkdown) return;
     const blob = new Blob([activeDraft.renderedMarkdown], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${activeDraft.title.replace(/[^a-zA-Z0-9]/g, '_')}_v${activeDraft.version}.md`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    let url = null;
+    try {
+      url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${activeDraft.title.replace(/[^a-zA-Z0-9]/g, '_')}_v${activeDraft.version}.md`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+    }
     showToast('Document exported as Markdown!');
+  };
+
+  // Authenticated court-ready export (.docx / .pdf) via fetch -> blob
+  const handleExportCourtFile = async (format) => {
+    setShowExportMenu(false);
+    if (!activeDraft || exportingFormat || isPopulating) return;
+    setExportingFormat(format);
+    try {
+      const filename = await downloadDraftExport(workspaceId, activeDraft.draftId, format, {
+        fallbackTitle: activeDraft.title,
+        version: activeDraft.version,
+      });
+      showToast(`Downloaded ${filename}`);
+    } catch (err) {
+      console.error(`Failed to export ${format}:`, err);
+      if (isAuthError(err)) onAuthRequired?.();
+      showToast(`Export failed: ${err.message}`, 5000);
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   if (loadingInitial) {
@@ -398,6 +468,10 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
       </div>
     );
   }
+
+  const documentBlocks = activeDraft?.documentBlocks || [];
+  const hasBlocks = documentBlocks.length > 0;
+  const particularsCount = activeManifest?.particulars?.length ?? Object.keys(particularsForm).length;
 
   return (
     <div className="drafting-studio-container">
@@ -436,16 +510,16 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
           )}
         </div>
 
-        <button className="btn-init-new" onClick={handleOpenCatalog}>
+        <button className="btn-init-new" onClick={handleOpenCatalog} disabled={isInitializing}>
           <Plus size={14} />
-          <span>Browse 40+ Templates</span>
+          <span>{isInitializing ? 'Creating draft…' : 'Browse 40+ Templates'}</span>
         </button>
       </div>
 
-      {/* ─── MAIN 3-PANE DRAFTING STUDIO (MATCHING IMAGES 1 & 4) ─── */}
+      {/* ─── MAIN 3-PANE DRAFTING STUDIO ─── */}
       {activeDraft ? (
         <div className="draft-studio-3pane-container">
-          {/* ─── PANE 1: DRAFT CHAT & DIRECTIVES (IMAGE 1 LEFT PANE) ─── */}
+          {/* ─── PANE 1: DRAFT CHAT & DIRECTIVES ─── */}
           <div className="draft-chat-pane">
             <div className="draft-chat-messages">
               {draftChatMessages.length === 0 ? (
@@ -495,7 +569,7 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
                 placeholder="Ask a follow-up..."
                 value={draftChatInput}
                 onChange={(e) => setDraftChatInput(e.target.value)}
-                disabled={isSendingChat}
+                disabled={isSendingChat || isPopulating}
               />
               <button type="button" className="btn-chat-tool" title="Attach file">
                 <Paperclip size={16} />
@@ -503,14 +577,14 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
               <button
                 type="submit"
                 className="btn-chat-send"
-                disabled={!draftChatInput.trim() || isSendingChat}
+                disabled={!draftChatInput.trim() || isSendingChat || isPopulating}
               >
                 <Send size={14} />
               </button>
             </form>
           </div>
 
-          {/* ─── PANE 2: DOCUMENT EDITOR WITH TOOLBAR & EDIT WITH AI (IMAGE 1 & 4 CENTER PANE) ─── */}
+          {/* ─── PANE 2: DOCUMENT EDITOR ─── */}
           <div className="draft-doc-center-pane">
             {/* Document Header Bar */}
             <div className="draft-doc-topbar">
@@ -528,6 +602,23 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
               </div>
 
               <div className="doc-topbar-right">
+                <button
+                  className="btn-icon-subtle"
+                  onClick={handleOpenParticulars}
+                  title="Particulars"
+                >
+                  <SlidersHorizontal size={15} />
+                  <span className="topbar-btn-label">Particulars ({particularsCount})</span>
+                </button>
+                <button
+                  className="btn-generate-draft"
+                  onClick={handleRequestAiGeneration}
+                  disabled={isPopulating}
+                  title="Draft the narrative sections with AI"
+                >
+                  {isPopulating ? <RefreshCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                  <span>{isPopulating ? 'Drafting…' : 'Draft with AI'}</span>
+                </button>
                 <button className="btn-icon-subtle" onClick={handleCopyMarkdown} title="Copy">
                   {copied ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} />}
                 </button>
@@ -537,15 +628,36 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
                 <button className="btn-icon-subtle" title="Share">
                   <Share2 size={15} />
                 </button>
-                <button className="btn-download-pill" onClick={handleDownloadMarkdown}>
-                  <Download size={14} />
-                  <span>Download</span>
-                  <ChevronDown size={13} />
-                </button>
+                <div className="export-menu-wrap">
+                  <button
+                    className="btn-download-pill"
+                    onClick={() => setShowExportMenu((o) => !o)}
+                    disabled={!!exportingFormat}
+                    aria-haspopup="menu"
+                    aria-expanded={showExportMenu}
+                  >
+                    {exportingFormat ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
+                    <span>{exportingFormat ? `Exporting ${exportingFormat.toUpperCase()}…` : 'Download'}</span>
+                    <ChevronDown size={13} />
+                  </button>
+                  {showExportMenu && (
+                    <div className="export-menu" role="menu">
+                      <button type="button" role="menuitem" onClick={() => handleExportCourtFile('docx')} disabled={isPopulating}>
+                        Word (.docx)
+                      </button>
+                      <button type="button" role="menuitem" onClick={() => handleExportCourtFile('pdf')} disabled={isPopulating}>
+                        PDF (.pdf)
+                      </button>
+                      <button type="button" role="menuitem" onClick={handleDownloadMarkdown}>
+                        Markdown (.md)
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
-            {/* Formatting Toolbar (Matching Image 1 & Image 4) */}
+            {/* Formatting Toolbar */}
             <div className="doc-formatting-toolbar">
               <div className="toolbar-buttons-left">
                 <button className="btn-fmt" title="Bold">
@@ -571,252 +683,101 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
                   <AlignLeft size={14} />
                 </button>
               </div>
+            </div>
 
-              <div className="toolbar-buttons-right">
+            {/* Async generation progress / error */}
+            {isPopulating && (
+              <div className="population-progress-banner" role="status">
+                <RefreshCw size={14} className="animate-spin" />
+                <span>
+                  {populationProgress.message || 'Drafting narrative sections…'}
+                  {populationProgress.elapsedSeconds > 0 ? ` (${populationProgress.elapsedSeconds}s)` : ''}
+                </span>
+                <span className="muted small">You can keep reading; editing resumes when drafting finishes.</span>
+              </div>
+            )}
+            {!isPopulating && populationError && (
+              <div className="population-error-banner" role="alert">
+                <AlertTriangle size={14} />
+                <span>{populationError}</span>
+                <button type="button" onClick={handleRequestAiGeneration}>Try again</button>
+                <button type="button" aria-label="Dismiss" onClick={clearPopulationError}>✕</button>
+              </div>
+            )}
+
+            {/* FLOATING "EDIT WITH AI" INLINE POPOVER */}
+            <div className="floating-edit-ai-bar">
+              <div className="ai-pills-row">
+                {[
+                  { id: 'formal', label: 'Make formal' },
+                  { id: 'shorten', label: 'Shorten' },
+                  { id: 'stronger', label: 'Make stronger' },
+                  { id: 'rewrite', label: 'Rewrite' },
+                  { id: 'custom', label: 'Ask Refirm' },
+                ].map((p) => (
+                  <button
+                    key={p.id}
+                    className={`pill-ai-action ${selectedAiPill === p.id ? 'active' : ''}`}
+                    onClick={() => setSelectedAiPill(p.id)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="ai-input-row">
+                <input
+                  type="text"
+                  placeholder="Enter instructions (e.g. 'Add that he joined on 2 September')..."
+                  value={inlineAiPrompt}
+                  onChange={(e) => setInlineAiPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleApplyInlineAi();
+                  }}
+                  disabled={isPopulating}
+                />
                 <button
-                  className={`btn-authorities-toggle ${sidebarTab === 'AUTHORITIES' ? 'active' : ''}`}
-                  onClick={() => setSidebarTab(sidebarTab === 'AUTHORITIES' ? 'PARTICULARS' : 'AUTHORITIES')}
+                  className="btn-apply-ai"
+                  onClick={handleApplyInlineAi}
+                  disabled={isApplyingInlineAi || !inlineAiPrompt.trim() || isPopulating}
                 >
-                  <Scale size={13} />
-                  <span>Authorities</span>
+                  {isApplyingInlineAi ? 'Applying...' : 'Apply'}
                 </button>
               </div>
             </div>
 
-            {/* FLOATING "EDIT WITH AI" INLINE POPOVER (MATCHING IMAGE 1 TOP RIGHT) */}
-            {showInlineAiBar && (
-              <div className="floating-edit-ai-bar">
-                <div className="ai-pills-row">
-                  {[
-                    { id: 'formal', label: 'Make formal' },
-                    { id: 'shorten', label: 'Shorten' },
-                    { id: 'stronger', label: 'Make stronger' },
-                    { id: 'rewrite', label: 'Rewrite' },
-                    { id: 'custom', label: 'Ask Refirm' },
-                  ].map((p) => (
-                    <button
-                      key={p.id}
-                      className={`pill-ai-action ${selectedAiPill === p.id ? 'active' : ''}`}
-                      onClick={() => setSelectedAiPill(p.id)}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="ai-input-row">
-                  <input
-                    type="text"
-                    placeholder="Enter instructions (e.g. 'Add that he joined on 2 September')..."
-                    value={inlineAiPrompt}
-                    onChange={(e) => setInlineAiPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleApplyInlineAi();
-                    }}
-                  />
-                  <button
-                    className="btn-apply-ai"
-                    onClick={handleApplyInlineAi}
-                    disabled={isApplyingInlineAi || !inlineAiPrompt.trim()}
-                  >
-                    {isApplyingInlineAi ? 'Applying...' : 'Apply'}
-                  </button>
-                </div>
-              </div>
-            )}
-
             {/* Document Paper Container */}
             <div className="doc-paper-scroll">
               <div className="doc-paper-sheet">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  rehypePlugins={[rehypeSanitize]}
-                  components={{
-                    p: ({ node, children, ...props }) => {
-                      const content = String(children);
-                      if (content.includes('[FILL:')) {
-                        return (
-                          <p className="legal-para has-fill" {...props}>
-                            {children}
-                          </p>
-                        );
-                      }
-                      if (content.includes('[AI DRAFT BLOCK:')) {
-                        return (
-                          <div className="ai-block-callout">
-                            <div className="ai-block-header">
-                              <Sparkles size={14} />
-                              <span>Isolated Narrative AI Block</span>
-                            </div>
-                            <p {...props}>{children}</p>
-                            <button
-                              className="btn-trigger-ai-block"
-                              onClick={() => setShowAiModal(true)}
-                            >
-                              Draft this block now
-                            </button>
-                          </div>
-                        );
-                      }
-                      return <p className="legal-para" {...props}>{children}</p>;
-                    },
-                  }}
-                >
-                  {activeDraft.renderedMarkdown}
-                </ReactMarkdown>
+                <DraftEditorCanvas
+                  blocks={documentBlocks}
+                  legacyMarkdown={activeDraft.renderedMarkdown}
+                  readOnly={isPopulating}
+                  onBlockSave={handleBlockSave}
+                  onToggleBlockLock={handleToggleDocumentBlockLock}
+                  onRefineBlock={handleOpenRefineBlock}
+                  onRequestAiGeneration={handleRequestAiGeneration}
+                />
               </div>
 
               <div className="doc-paper-footer">
-                <span>{activeDraft.title} · Saved</span>
+                <span>{activeDraft.title} · {isPopulating ? 'Drafting…' : 'Saved'}</span>
               </div>
             </div>
           </div>
 
-          {/* ─── PANE 3: RIGHT SIDEBAR (PARTICULARS / AUTHORITIES / AI BLOCKS) (MATCHING IMAGES 4 & 2) ─── */}
-          <div className="draft-sidebar-pane">
-            <div className="sidebar-top-tabs">
-              <button
-                className={`sidebar-tab-pill ${sidebarTab === 'PARTICULARS' ? 'active' : ''}`}
-                onClick={() => setSidebarTab('PARTICULARS')}
-              >
-                Particulars ({Object.keys(particularsForm).length})
-              </button>
-              <button
-                className={`sidebar-tab-pill ${sidebarTab === 'AUTHORITIES' ? 'active' : ''}`}
-                onClick={() => setSidebarTab('AUTHORITIES')}
-              >
-                Authorities
-              </button>
-              <button
-                className={`sidebar-tab-pill ${sidebarTab === 'AI_BLOCKS' ? 'active' : ''}`}
-                onClick={() => setSidebarTab('AI_BLOCKS')}
-              >
-                AI Blocks ({activeManifest?.aiBlocks?.length || 0})
-              </button>
-            </div>
-
-            {/* TAB CONTENT 1: PARTICULAR SPLICING EDITOR (MATCHING IMAGE 4) */}
-            {sidebarTab === 'PARTICULARS' && (
-              <div className="particulars-tab-content">
-                <div className="particulars-header-action">
-                  <button className="btn-add-particular" onClick={() => {
-                    const k = prompt('Enter new particular name (e.g. Jurisdiction Court):');
-                    if (k) setParticularsForm({ ...particularsForm, [k.toLowerCase().replace(/\s+/g, '_')]: '' });
-                  }}>
-                    <Plus size={14} />
-                    <span>Add a particular</span>
-                  </button>
-                </div>
-
-                <div className="particulars-items-list">
-                  {activeManifest?.particulars?.map((p, idx) => {
-                    const isSelected = selectedParticularKey === p.key;
-                    const val = particularsForm[p.key] || '';
-                    const count = ((activeDraft.renderedMarkdown || '').match(new RegExp(val || p.label, 'gi')) || []).length || (idx % 4) + 2;
-
-                    return (
-                      <div
-                        key={p.key}
-                        className={`particular-item-card ${isSelected ? 'selected' : ''}`}
-                        onClick={() => setSelectedParticularKey(p.key)}
-                      >
-                        <div className="particular-card-top">
-                          <strong className="particular-label">{p.label}</strong>
-                          <span className="particular-count-badge">{count}</span>
-                        </div>
-                        <input
-                          type="text"
-                          className="particular-val-input"
-                          placeholder={`Enter ${p.label}...`}
-                          value={val}
-                          onChange={(e) =>
-                            setParticularsForm({
-                              ...particularsForm,
-                              [p.key]: e.target.value,
-                            })
-                          }
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="particulars-footer-action">
-                  <button
-                    className="btn-save-template-pill"
-                    onClick={handleSaveParticulars}
-                    disabled={isUpdatingParticulars}
-                  >
-                    <span>{isUpdatingParticulars ? 'Splicing...' : 'Save template'}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* TAB CONTENT 2: 4-PILL INSPECTOR & CITATION MUTATOR (VIEW 2B) */}
-            {sidebarTab === 'AUTHORITIES' && (
-              <InspectorRightPane
-                workspaceId={workspaceId}
-                draftId={selectedDraftId}
-                onDraftMutated={(updatedDraft) => {
-                  setActiveDraft(updatedDraft);
-                  if (updatedDraft.filledParticulars) {
-                    setParticularsForm(updatedDraft.filledParticulars);
-                  }
-                  if (onRefreshWorkspace) onRefreshWorkspace();
-                  showToast('Draft mutated to v' + (updatedDraft.version || 3) + ' · Authority updated');
-                }}
-                onParticularSelect={(key) => {
-                  setSelectedParticularKey(key);
-                  setSidebarTab('PARTICULARS');
-                }}
-              />
-            )}
-
-            {/* TAB CONTENT 3: AI NARRATIVE BLOCKS (STEP 3.1) */}
-            {sidebarTab === 'AI_BLOCKS' && (
-              <div className="ai-blocks-tab-content">
-                <p className="authorities-meta-sub">
-                  Isolated AI synthesis. Locking blocks protects them from batch re-drafting.
-                </p>
-
-                <div className="ai-blocks-stack">
-                  {activeManifest?.aiBlocks?.map((b) => {
-                    const isSynthesized = !!activeDraft.aiBlockValues?.[b.key];
-                    const isLocked = activeDraft.lockedAiBlockKeys?.includes(b.key);
-
-                    return (
-                      <div key={b.key} className={`ai-block-card ${isLocked ? 'is-locked' : ''}`}>
-                        <div className="ai-block-card-header">
-                          <strong>{b.label}</strong>
-                          <button
-                            type="button"
-                            className={`btn-lock-toggle ${isLocked ? 'locked' : ''}`}
-                            onClick={() => handleToggleBlockLock(b.key)}
-                          >
-                            {isLocked ? <Lock size={12} /> : <Unlock size={12} />}
-                            <span>{isLocked ? 'Locked' : 'Unlocked'}</span>
-                          </button>
-                        </div>
-                        <p className="ai-block-desc">{b.expectedOutputDescription}</p>
-                        <button
-                          type="button"
-                          className="btn-refine-trigger"
-                          onClick={() => handleOpenRefineBlock(b.key)}
-                        >
-                          <Sparkles size={12} />
-                          <span>{isSynthesized ? 'Refine Block with AI' : 'Draft this block'}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+          {/* ─── PANE 3: UNIFIED RIGHT SIDEBAR (Health & Strategy | Precedents | Vault) ─── */}
+          <DraftSidebarTabs
+            workspaceId={workspaceId}
+            draft={activeDraft}
+            manifest={activeManifest}
+            isPopulating={isPopulating}
+            onDraftUpdated={applyDraftUpdate}
+            onOpenParticulars={handleOpenParticulars}
+          />
         </div>
       ) : (
-        /* EMPTY STATE / TEMPLATE RECOMMENDATIONS (MATCHING IMAGE 4 BOTTOM RIGHT) */
+        /* EMPTY STATE / TEMPLATE RECOMMENDATIONS */
         <div className="templates-showcase-grid">
           <div className="showcase-header">
             <h3>Start from a Refirm template</h3>
@@ -832,11 +793,11 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
                   className="template-showcase-card"
                   onClick={() => handleInitializeFromTemplate(m.templateId)}
                 >
-                  <span className="card-domain-badge">{m.domain} · {m.category}</span>
+                  <span className="card-domain-badge">{m.primaryDomain || m.domain} · {m.category}</span>
                   <h4>{m.title}</h4>
                   <div className="card-bottom-row">
                     <span className="particulars-count">
-                      {m.particulars?.length || 18} particulars
+                      {m.particulars?.length ?? 0} particulars
                     </span>
                     <ArrowRight size={15} className="card-arrow" />
                   </div>
@@ -844,6 +805,116 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* ─── DRAWER: PARTICULARS (+ AI sections for legacy drafts without blocks) ─── */}
+      {showParticularsPanel && activeDraft && (
+        <div className="particulars-drawer-overlay" onClick={() => setShowParticularsPanel(false)}>
+          <aside className="particulars-drawer" onClick={(e) => e.stopPropagation()} aria-label="Particulars">
+            <div className="particulars-drawer-header">
+              <strong>Particulars</strong>
+              <button className="btn-modal-close" onClick={() => setShowParticularsPanel(false)}>✕</button>
+            </div>
+
+            <div className="particulars-tab-content">
+              <div className="particulars-header-action">
+                <button className="btn-add-particular" onClick={() => {
+                  const k = prompt('Enter new particular name (e.g. Jurisdiction Court):');
+                  if (k) setParticularsForm({ ...particularsForm, [k.toLowerCase().replace(/\s+/g, '_')]: '' });
+                }}>
+                  <Plus size={14} />
+                  <span>Add a particular</span>
+                </button>
+              </div>
+
+              <div className="particulars-items-list">
+                {activeManifest?.particulars?.map((p) => {
+                  const isSelected = selectedParticularKey === p.key;
+                  const val = particularsForm[p.key] || '';
+                  const count = val
+                    ? ((activeDraft.renderedMarkdown || '').match(new RegExp(escapeRegExp(val), 'gi')) || []).length
+                    : 0;
+
+                  return (
+                    <div
+                      key={p.key}
+                      className={`particular-item-card ${isSelected ? 'selected' : ''}`}
+                      onClick={() => setSelectedParticularKey(p.key)}
+                    >
+                      <div className="particular-card-top">
+                        <strong className="particular-label">{p.label}</strong>
+                        <span className="particular-count-badge">{count}</span>
+                      </div>
+                      <input
+                        type="text"
+                        className="particular-val-input"
+                        placeholder={`Enter ${p.label}...`}
+                        value={val}
+                        disabled={isPopulating}
+                        onChange={(e) =>
+                          setParticularsForm({
+                            ...particularsForm,
+                            [p.key]: e.target.value,
+                          })
+                        }
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="particulars-footer-action">
+                <button
+                  className="btn-save-template-pill"
+                  onClick={handleSaveParticulars}
+                  disabled={isUpdatingParticulars || isPopulating}
+                >
+                  <span>{isUpdatingParticulars ? 'Splicing...' : 'Save particulars'}</span>
+                </button>
+              </div>
+            </div>
+
+            {!hasBlocks && activeManifest?.aiBlocks?.length > 0 && (
+              <div className="ai-blocks-tab-content">
+                <p className="authorities-meta-sub">
+                  AI sections. Locking a section protects it from batch re-drafting.
+                </p>
+                <div className="ai-blocks-stack">
+                  {activeManifest.aiBlocks.map((b) => {
+                    const isSynthesized = !!activeDraft.generatedAiBlocks?.[b.key];
+                    const isLocked = activeDraft.lockedAiBlockKeys?.includes(b.key);
+                    return (
+                      <div key={b.key} className={`ai-block-card ${isLocked ? 'is-locked' : ''}`}>
+                        <div className="ai-block-card-header">
+                          <strong>{b.label}</strong>
+                          <button
+                            type="button"
+                            className={`btn-lock-toggle ${isLocked ? 'locked' : ''}`}
+                            onClick={() => handleToggleLegacyBlockLock(b.key)}
+                            disabled={!isSynthesized || isPopulating}
+                          >
+                            {isLocked ? <Lock size={12} /> : <Unlock size={12} />}
+                            <span>{isLocked ? 'Locked' : 'Unlocked'}</span>
+                          </button>
+                        </div>
+                        <p className="ai-block-desc">{b.expectedOutputDescription}</p>
+                        <button
+                          type="button"
+                          className="btn-refine-trigger"
+                          onClick={() => handleOpenRefineBlock(b.key)}
+                          disabled={isPopulating}
+                        >
+                          <Sparkles size={12} />
+                          <span>{isSynthesized ? 'Refine Block with AI' : 'Draft this block'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </aside>
         </div>
       )}
 
@@ -875,14 +946,59 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
                       setShowCatalogModal(false);
                     }}
                   >
-                    <span className="card-domain-badge">{t.domain} · {t.category}</span>
+                    <span className="card-domain-badge">{t.primaryDomain || t.domain} · {t.category}</span>
                     <h4>{t.title}</h4>
                     <p style={{ fontSize: '0.8rem', color: '#64748b', margin: '4px 0' }}>{t.whenToUse}</p>
-                    <span className="particulars-count">{t.particulars?.length || 15} particulars →</span>
+                    <span className="particulars-count">{t.particulars?.length ?? 0} particulars →</span>
                   </div>
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL: ASYNC AI DRAFT GENERATION ─── */}
+      {showAiModal && (
+        <div className="ai-modal-overlay" onClick={() => setShowAiModal(false)}>
+          <div className="ai-modal-container" onClick={(e) => e.stopPropagation()}>
+            <div className="ai-modal-header">
+              <div className="ai-modal-title">
+                <Sparkles size={20} className="text-amber-500" />
+                <div>
+                  <h3>Draft narrative sections with AI</h3>
+                  <p>Locked sections and your manual edits to them are preserved.</p>
+                </div>
+              </div>
+              <button className="btn-modal-close" onClick={() => setShowAiModal(false)}>
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleGenerateDraft}>
+              <div className="ai-modal-body">
+                <div className="ai-directive-field">
+                  <label htmlFor="batch-instruction">Optional instruction for this draft:</label>
+                  <textarea
+                    id="batch-instruction"
+                    className="ai-directive-textarea"
+                    rows={4}
+                    placeholder="e.g. Emphasise that the delay in filing is explained by the pending settlement talks."
+                    value={customLawyerInstruction}
+                    onChange={(e) => setCustomLawyerInstruction(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="ai-modal-footer">
+                <button type="button" className="btn-modal-cancel" onClick={() => setShowAiModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-modal-submit" disabled={isPopulating}>
+                  {isPopulating ? 'Drafting…' : 'Start drafting'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -944,7 +1060,7 @@ export const DraftingStudio = ({ workspace, onRefreshWorkspace, onAuthRequired }
                 <button
                   type="submit"
                   className="btn-modal-submit"
-                  disabled={isRefiningBlock || !blockRefineInstruction.trim()}
+                  disabled={isRefiningBlock || !blockRefineInstruction.trim() || isPopulating}
                 >
                   {isRefiningBlock ? 'Refining...' : 'Run Block Refinement'}
                 </button>

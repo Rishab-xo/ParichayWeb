@@ -1,71 +1,88 @@
 /**
  * Auth Token Manager
- * Follows Single Responsibility Principle (SRP) to reliably manage and refresh Clerk JWT tokens.
- * Automatically obtains fresh tokens from Clerk's session, avoiding stale/expired JWT failures.
+ * Single source of truth for obtaining a Clerk JWT outside React components.
+ *
+ * Rules (Step 2A):
+ * - The JWT is NEVER cached here, in React state, or on `window`. Every call asks Clerk's
+ *   `getToken()` (which itself refreshes short-lived tokens) for the current token.
+ * - Requests are gated until Clerk reports `isLoaded`; when the user is signed out, no token is sent.
+ * - The caller identity is derived by the backend from the JWT only (no X-Clerk-User-Id header).
  */
 
-let tokenProviderFn = null;
+const AUTH_LOAD_TIMEOUT_MS = 10000;
+
+let authState = {
+    getToken: null,
+    isLoaded: false,
+    isSignedIn: false,
+};
+
+let loadWaiters = [];
+
+function flushLoadWaiters() {
+    const waiters = loadWaiters;
+    loadWaiters = [];
+    waiters.forEach((resolve) => resolve());
+}
 
 /**
- * Registers an async token provider function (e.g. from React useAuth).
- * @param {Function} providerFn - Async function that resolves to fresh token
+ * Registers the live Clerk auth state from `useAuth()` (see JwtConsoleLogger / auth bridge).
+ * @param {{ getToken?: Function, isLoaded?: boolean, isSignedIn?: boolean }} next
+ */
+export function registerAuthState({ getToken, isLoaded, isSignedIn }) {
+    authState = {
+        getToken: typeof getToken === 'function' ? getToken : authState.getToken,
+        isLoaded: Boolean(isLoaded),
+        isSignedIn: Boolean(isSignedIn),
+    };
+    if (authState.isLoaded) {
+        flushLoadWaiters();
+    }
+}
+
+/**
+ * Backward-compatible registration of only the token provider.
+ * @param {Function} providerFn - Clerk `getToken` function
  */
 export function registerTokenProvider(providerFn) {
-    tokenProviderFn = providerFn;
+    registerAuthState({ ...authState, getToken: providerFn });
 }
 
 /**
- * Obtains a fresh, valid Clerk JWT token.
- * 1. Checks window.Clerk?.session?.getToken() (which automatically refreshes if expired).
- * 2. If provider is registered, calls it.
- * 3. Falls back to window.jwt if set.
- * @param {boolean} forceRefresh - If true, skips cache to force a fresh JWT from Clerk
- * @returns {Promise<string|null>}
+ * Resolves once Clerk has loaded (or after a bounded timeout, so public endpoints never hang).
+ */
+function waitForAuthLoaded() {
+    if (authState.isLoaded) return Promise.resolve();
+    return new Promise((resolve) => {
+        const onLoaded = () => {
+            clearTimeout(timer);
+            resolve();
+        };
+        const timer = setTimeout(() => {
+            loadWaiters = loadWaiters.filter((w) => w !== onLoaded);
+            resolve();
+        }, AUTH_LOAD_TIMEOUT_MS);
+        loadWaiters.push(onLoaded);
+    });
+}
+
+/**
+ * Obtains the current Clerk JWT, fresh from Clerk on every call.
+ * @param {boolean} forceRefresh - When true, bypasses Clerk's internal cache (`skipCache`)
+ * @returns {Promise<string|null>} the JWT, or null when signed out / unavailable
  */
 export async function getValidAuthToken(forceRefresh = false) {
-    // 1. Try window.Clerk session directly (works anywhere in the browser)
-    if (typeof window !== 'undefined' && window.Clerk?.session) {
-        try {
-            const token = await window.Clerk.session.getToken(forceRefresh ? { skipCache: true } : undefined);
-            if (token) {
-                window.jwt = token;
-                return token;
-            }
-        } catch (err) {
-            console.warn('[AuthTokenManager] window.Clerk.session.getToken failed:', err);
-        }
+    await waitForAuthLoaded();
+    if (!authState.isLoaded || !authState.isSignedIn || !authState.getToken) {
+        return null;
     }
-
-    // 2. Try registered token provider from React useAuth hook
-    if (tokenProviderFn) {
-        try {
-            const token = await tokenProviderFn(forceRefresh ? { skipCache: true } : undefined);
-            if (token) {
-                window.jwt = token;
-                return token;
-            }
-        } catch (err) {
-            console.warn('[AuthTokenManager] Registered tokenProvider failed:', err);
-        }
+    try {
+        const token = await authState.getToken(forceRefresh ? { skipCache: true } : undefined);
+        return token || null;
+    } catch (err) {
+        console.warn('[AuthTokenManager] Clerk getToken failed:', err?.message || err);
+        return null;
     }
-
-    // 3. Fallback to existing window.jwt if set
-    if (typeof window !== 'undefined' && window.jwt) {
-        return window.jwt;
-    }
-
-    return null;
-}
-
-/**
- * Synchronous fallback getter for backward compatibility.
- * @returns {string|null}
- */
-export function getActiveToken() {
-    if (typeof window !== 'undefined' && window.jwt) {
-        return window.jwt;
-    }
-    return null;
 }
 
 /**
@@ -82,8 +99,8 @@ export function formatAuthHeader(token) {
 }
 
 export default {
+    registerAuthState,
     registerTokenProvider,
     getValidAuthToken,
-    getActiveToken,
     formatAuthHeader,
 };
